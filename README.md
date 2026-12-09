@@ -411,6 +411,9 @@ CAD_STEP=$PWD/out/freeform.step CAD_SAMPLES=/tmp/samples.json \
 cmake --build build --target cad_c200l
 ./build/cad_c200l 输出目录            # 约三分钟;写出 c200l.step、c200l.stl 和三张 PNG
 ./build/cad_c200l 输出目录 --draft    # 约两分钟:轮辋不倒圆角,网格更粗,改外形时试看用
+./build/cad_c200l 输出目录 --film     # 另外输出建模全过程的动画 c200l_film.mp4(需要 ffmpeg)和字幕时间表
+swift tools/film_captions.swift 输出目录/c200l_film_captions.tsv 字幕图片目录 1280   # 把中文字幕画成图片(macOS)
+python3 tools/film_compose.py 输出目录/c200l_film.mp4 输出目录/c200l_film_captions.tsv 字幕图片目录 c200l_build.mp4
 ```
 
 做法:沿车长取 27 个断面(顶线、底线、半宽、方圆程度、侧窗内倾各是一条沿车长的曲线),每个断面是一条超椭圆,蒙成半边车身的一张 NURBS 曲面,加上端面缝成半边,`symmetric` 镜像成整车实体;用圆柱 `subtract` 出四个轮拱;再用 `carve` 依次切下前后侧窗(中间留出 B 柱)、前风挡、后窗、车门、发动机盖、行李箱盖、两个前灯、两个尾灯、格栅和前后保险杠,各自成为单独的零件(每侧的车门先整块切下,再一刀分成前门和后门,两扇门之间没有缝隙);玻璃是 8 毫米厚的薄片:把断面向内收 8 毫米再蒙一个“里层车身”,窗洞里切下的块减去它,剩下的就是玻璃;座舱也是这样来的——两个轮拱之间、向内收 45 毫米的“里层车身”从车身里减掉,与窗洞、门洞相通;轮胎和轮辋由一个回转体用 `common` / `subtract` 分开,轮辋外侧再减去五个凹窝留出五根轮辐,凹窝的口沿和底边用 `rounded` 倒 4 毫米圆角,一个零件摆四次(右侧是镜像);后视镜是压扁的球减去车身。最后是一个 21 种零件、28 个实例的装配,每个实例都是封闭实体,STEP 文件用 FreeCAD 核对过(每个零件都合法且封闭,外形 4882 × 2022 × 1461)。车身与切下的各块体积之和同切之前相差不到万分之一。

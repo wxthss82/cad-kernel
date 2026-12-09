@@ -5,10 +5,13 @@
 //
 // x runs from the nose to the tail, y to the left, z up from the road; mm.
 //
-//   cad_c200l [directory] [--draft]     writes c200l.step, c200l.stl and three pictures
+//   cad_c200l [directory] [--draft] [--film]   writes c200l.step, c200l.stl and three pictures
 //
 // --draft leaves the rounded edges of the rims out and meshes more coarsely:
 // about half the time, for trying a change of shape.
+// --film also writes c200l_film.mp4, the car being built step by step
+// (through ffmpeg, which must be on the path), and c200l_film_captions.tsv,
+// what to say over each step: start and end in seconds, and the text.
 
 #include <algorithm>
 #include <array>
@@ -17,8 +20,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <future>
+#include <map>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -347,8 +353,10 @@ struct Painted {
 };
 
 // The meshes seen from a direction (degrees round from the nose towards
-// the left side, and up), without perspective.
-Image picture(const std::vector<Painted>& parts, double azimuth, double elevation, int width, int height) {
+// the left side, and up), without perspective. Framed to fit them, or
+// with `centre` in the middle and `across` mm from side to side.
+Image picture(const std::vector<Painted>& parts, double azimuth, double elevation, int width, int height,
+              const Vec3* centre = nullptr, double across = 0.0) {
     const double a = azimuth * kPi / 180.0, e = elevation * kPi / 180.0;
     const Vec3 toEye{-std::cos(e) * std::cos(a), std::cos(e) * std::sin(a), std::sin(e)};
     const Vec3 right = cross(Vec3{0, 0, 1}, toEye).normalized();
@@ -365,8 +373,8 @@ Image picture(const std::vector<Painted>& parts, double azimuth, double elevatio
     }
     const int fine = 2;  // samples per pixel each way
     const int W = width * fine, H = height * fine;
-    const double scale = 0.92 * std::min(W / (x1 - x0), H / (y1 - y0));
-    const double cx = 0.5 * (x0 + x1), cy = 0.5 * (y0 + y1);
+    const double scale = centre ? W / across : 0.92 * std::min(W / (x1 - x0), H / (y1 - y0));
+    const double cx = centre ? dot(*centre, right) : 0.5 * (x0 + x1), cy = centre ? dot(*centre, up) : 0.5 * (y0 + y1);
     std::vector<double> depth(static_cast<std::size_t>(W) * H, -1e300);
     std::vector<Vec3> shade(static_cast<std::size_t>(W) * H, Vec3{1, 1, 1});
     std::vector<int> owner(static_cast<std::size_t>(W) * H, -1);  // which part is seen
@@ -454,6 +462,180 @@ Image picture(const std::vector<Painted>& parts, double azimuth, double elevatio
     return image;
 }
 
+// ---- the film of the build (--film)
+
+struct Scene {
+    std::string caption;  // a caption that starts with # is a title
+    std::vector<Painted> parts;
+    double seconds = 1.0;
+    bool reveal = false;  // the parts come into sight one after the other
+    // Where the camera turns to, when the scene says: the direction (as for
+    // a picture), the point in the middle and how many mm across.
+    bool aimed = false;
+    double azimuth = 0.0, elevation = 24.0, across = 5600.0;
+    Vec3 look{2441.0, 0.0, 650.0};
+};
+struct Film {
+    bool on = false;
+    std::vector<Scene> scenes;
+    std::map<std::string, TriMesh> meshes;  // of the placed parts, by name
+};
+Film film;
+
+const Vec3 kPaint{0.78, 0.80, 0.83}, kHighlight{0.96, 0.46, 0.10}, kLineColour{0.12, 0.36, 0.86},
+    kCreaseColour{0.86, 0.14, 0.10};
+
+void record(const std::string& caption, double seconds, std::vector<Painted> parts, bool reveal = false) {
+    if (film.on) film.scenes.push_back({caption, std::move(parts), seconds, reveal});
+}
+
+// A strip reaching `across` either way of a line of points: the line, as
+// a picture can show it.
+TriMesh ribbon(const std::vector<Vec3>& line, const Vec3& across) {
+    TriMesh mesh;
+    for (const Vec3& p : line) {
+        mesh.vertices.push_back(p - across);
+        mesh.vertices.push_back(p + across);
+    }
+    for (std::uint32_t i = 0; i + 1 < line.size(); ++i) {
+        const std::uint32_t a = 2 * i;
+        mesh.triangles.push_back({a, a + 1, a + 3});
+        mesh.triangles.push_back({a, a + 3, a + 2});
+    }
+    return mesh;
+}
+
+std::vector<Vec3> mirroredLine(std::vector<Vec3> line) {
+    for (Vec3& p : line) p.y = -p.y;
+    return line;
+}
+
+// Turns the camera of the last scene towards what lies within a box: from
+// its side of the car (from the left when it is in the middle), closer the
+// smaller it is.
+void aimAt(const Vec3& low, const Vec3& high) {
+    if (!film.on || film.scenes.empty()) return;
+    Scene& scene = film.scenes.back();
+    const Vec3 middle = (low + high) * 0.5, centre{2441.0, 0.0, 650.0};
+    const Vec3 off = middle - centre;
+    const double side = std::abs(off.y) > 300.0 ? off.y : 900.0;
+    scene.aimed = true;
+    scene.azimuth = std::atan2(side, -off.x) * 180.0 / kPi;
+    scene.elevation = middle.z < 800.0 ? 14.0 : 26.0;
+    const double size = (high - low).length();
+    scene.across = std::clamp(2.0 * size + 2400.0, 3400.0, 5600.0);
+    const double pull = 1.0 - (scene.across - 3400.0) / 2200.0;  // towards the part as the view closes in
+    scene.look = centre + (middle - centre) * (0.75 * pull);
+}
+
+std::string chineseName(const std::string& name) {
+    static const std::map<std::string, std::string> names{
+        {"front side windows", "前侧窗玻璃"}, {"rear side windows", "后侧窗玻璃"}, {"windscreen", "前风挡玻璃"},
+        {"rear window", "后风挡玻璃"}, {"door handle rear left", "左后门把手"}, {"door handle front left", "左前门把手"},
+        {"rear door left", "左后门"}, {"front door left", "左前门"}, {"door handle rear right", "右后门把手"},
+        {"door handle front right", "右前门把手"}, {"rear door right", "右后门"}, {"front door right", "右前门"},
+        {"headlamp left", "左前灯"}, {"headlamp right", "右前灯"}, {"tail lamp left", "左尾灯"},
+        {"tail lamp right", "右尾灯"}, {"star", "三叉星"}, {"badge", "圆徽"}, {"grille", "格栅"},
+        {"bonnet", "发动机盖"}, {"boot lid", "行李箱盖"}, {"front bumper", "前保险杠"}, {"rear bumper", "后保险杠"}};
+    const auto found = names.find(name);
+    return found == names.end() ? name : found->second;
+}
+
+// The scenes as a film: the camera goes slowly round the car while it is
+// built, and once more all the way round the finished car.
+void makeFilm(const std::string& directory, const std::vector<Painted>& finished) {
+    const int width = 1280, height = 720, fps = 30;
+    std::vector<Scene> scenes = std::move(film.scenes);
+    scenes.push_back({"完成：27 种零件、34 个实例。外形按公开尺寸和照片造型，不是原厂数据", finished, 9.0, false});
+    // The title stands over the finished car.
+    for (Scene& scene : scenes) {
+        if (scene.parts.empty() && !scene.caption.empty() && scene.caption.front() == '#') scene.parts = finished;
+    }
+    struct Frame {
+        const Scene* scene;
+        double local, azimuth, elevation, across;
+        Vec3 look;
+    };
+    std::vector<Frame> frames;
+    const std::string captionsPath = directory + "/c200l_film_captions.tsv";
+    std::FILE* captions = std::fopen(captionsPath.c_str(), "w");
+    if (!captions) throw std::runtime_error("cannot write " + captionsPath);
+    // The camera eases towards where each scene wants it; where a scene
+    // does not say, it keeps going slowly round.
+    double t = 0.0, azimuth = 35.0, elevation = 24.0, across = 5600.0;
+    Vec3 look{2441.0, 0.0, 650.0};
+    const double ease = 1.0 - std::exp(-1.0 / (0.45 * fps));
+    for (std::size_t k = 0; k < scenes.size(); ++k) {
+        const Scene& scene = scenes[k];
+        const bool last = k + 1 == scenes.size();
+        const int n = static_cast<int>(std::lround(scene.seconds * fps));
+        std::fprintf(captions, "%.3f\t%.3f\t%s\n", t, t + scene.seconds, scene.caption.c_str());
+        const double from = azimuth;
+        for (int i = 0; i < n; ++i) {
+            const double local = static_cast<double>(i) / fps;
+            if (last) {
+                // Once all the way round the finished car, from where the camera is.
+                const double share = static_cast<double>(i) / n;
+                const double smooth = share * share * (3.0 - 2.0 * share);
+                azimuth = from + 360.0 * smooth;
+                elevation += (18.0 - elevation) * ease;
+                across += (5600.0 - across) * ease;
+                look = look + (Vec3{2441.0, 0.0, 650.0} - look) * ease;
+            } else if (scene.aimed) {
+                double target = scene.azimuth;
+                while (target - azimuth > 180.0) target -= 360.0;
+                while (target - azimuth < -180.0) target += 360.0;
+                azimuth += (target - azimuth) * ease;
+                elevation += (scene.elevation - elevation) * ease;
+                across += (scene.across - across) * ease;
+                look = look + (scene.look - look) * ease;
+            } else {
+                azimuth += 6.0 / fps;
+                elevation += (24.0 - elevation) * ease;
+                across += (5600.0 - across) * ease;
+                look = look + (Vec3{2441.0, 0.0, 650.0} - look) * ease;
+            }
+            frames.push_back({&scene, local, azimuth, elevation, across, look});
+        }
+        t += scene.seconds;
+    }
+    std::fclose(captions);
+
+    const std::string path = directory + "/c200l_film.mp4";
+    const std::string command = "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb24 -s " + std::to_string(width) + "x" +
+                                std::to_string(height) + " -r " + std::to_string(fps) +
+                                " -i - -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p '" + path + "'";
+    std::FILE* pipe = popen(command.c_str(), "w");
+    if (!pipe) throw std::runtime_error("cannot start ffmpeg");
+    const auto render = [&](const Frame& frame) {
+        const Scene& scene = *frame.scene;
+        if (!scene.reveal) {
+            return picture(scene.parts, frame.azimuth, frame.elevation, width, height, &frame.look, frame.across);
+        }
+        const double share = std::min(1.0, frame.local / (0.75 * scene.seconds));
+        const std::size_t shown = static_cast<std::size_t>(std::ceil(share * static_cast<double>(scene.parts.size())));
+        const std::vector<Painted> some(scene.parts.begin(), scene.parts.begin() + static_cast<std::ptrdiff_t>(shown));
+        return picture(some, frame.azimuth, frame.elevation, width, height, &frame.look, frame.across);
+    };
+    const std::size_t threads = std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8);
+    for (std::size_t start = 0; start < frames.size(); start += threads) {
+        std::vector<std::future<Image>> batch;
+        for (std::size_t k = start; k < std::min(frames.size(), start + threads); ++k) {
+            batch.push_back(std::async(std::launch::async, render, frames[k]));
+        }
+        for (std::future<Image>& image : batch) {
+            const Image done = image.get();
+            if (std::fwrite(done.rgb.data(), 1, done.rgb.size(), pipe) != done.rgb.size()) {
+                pclose(pipe);
+                throw std::runtime_error("ffmpeg stopped taking frames");
+            }
+        }
+    }
+    if (pclose(pipe) != 0) throw std::runtime_error("ffmpeg failed");
+    std::printf("[%6.1f s] wrote %s (%zu frames, %.1f s) and %s\n", seconds(), path.c_str(), frames.size(),
+                static_cast<double>(frames.size()) / fps, captionsPath.c_str());
+}
+
 int build(const std::string& directory, bool draft) {
     // ---- the body: a skin through cross-sections, closed at the ends, and its mirror image
     const std::vector<double> stations{0,    40,   120,  250,  450,  700,  950,  1150, 1300, 1450, 1650, 1850, 2050, 2300,
@@ -491,10 +673,41 @@ int build(const std::string& directory, bool draft) {
     nurbs::Shell body = solidThrough(grid, creases);
     say("body", body);
     if (!body.closed()) throw std::runtime_error("the body did not close");
+    if (film.on) {
+        record("#用自己写的 C++ CAD 内核，一步一步造一辆 C 200 L 风格的轿车", 3.0, {});
+        std::vector<Painted> lines;
+        for (const double x : stations) {
+            const std::vector<Vec3> half = section(x, 240);
+            lines.push_back({ribbon(half, {6, 0, 0}), kLineColour});
+            lines.push_back({ribbon(mirroredLine(half), {6, 0, 0}), kLineColour});
+        }
+        record("1  按公开尺寸（长 4882、宽 1820、高 1461 毫米）画出 27 个横断面", 4.5, lines, true);
+        for (const int column : creases) {
+            std::vector<Vec3> points;
+            for (const std::vector<Vec3>& row : grid) points.push_back(row[static_cast<std::size_t>(column)]);
+            const Curve along = nurbs::interpolate(points);
+            std::vector<Vec3> line;
+            for (int i = 0; i <= 400; ++i) line.push_back(along.at(along.first() + (along.last() - along.first()) * i / 400));
+            lines.push_back({ribbon(line, {0, 0, 8}), kCreaseColour});
+            lines.push_back({ribbon(mirroredLine(line), {0, 0, 8}), kCreaseColour});
+        }
+        record("2  在断面上取三条折线：门槛线、肩线、发动机盖上的筋", 3.0, lines);
+        record("3  沿断面蒙出车身：四张曲面在折线上精确相接，左右镜像成封闭实体", 3.5,
+               {{body.tessellate(2, 2), kPaint}});
+    }
     const nurbs::Shell whole = body;  // before anything is cut out of it
 
     // ---- wheel arches: round cutters from inside the body out through its side
     const double archRadius = 385.0, archInner = 555.0;
+    if (film.on) {
+        std::vector<Painted> parts{{body.tessellate(2, 2), kPaint}};
+        for (const double axle : {kFrontAxle, kRearAxle}) {
+            const nurbs::Shell left = nurbs::prism(nurbs::circle({axle, archInner, kTyreRadius}, kY, archRadius), kY * 520.0);
+            parts.push_back({left.tessellate(2, 2), kHighlight});
+            parts.push_back({left.mirrored(kY).tessellate(2, 2), kHighlight});
+        }
+        record("4  用四个圆柱从车身里切出轮拱", 2.5, parts);
+    }
     for (const double axle : {kFrontAxle, kRearAxle}) {
         // Turned about its own axis so that its seam meets nothing head on.
         const nurbs::Shell left = nurbs::prism(nurbs::circle({axle, archInner, kTyreRadius}, kY, archRadius), kY * 520.0)
@@ -503,6 +716,7 @@ int build(const std::string& directory, bool draft) {
         body = nurbs::subtract(body, left.mirrored(kY));
     }
     say("with wheel arches", body);
+    record("4  用四个圆柱从车身里切出轮拱", 1.5, {{body.tessellate(2, 2), kPaint}});
     if (!body.closed()) throw std::runtime_error("the wheel arches left the body open");
     const double beforeCarving = body.volume();
 
@@ -510,8 +724,42 @@ int build(const std::string& directory, bool draft) {
     const Vec3 dark{0.06, 0.08, 0.10};
     nurbs::Assembly car;
     car.name = "C 200 L";
+    // A scene of the car as it stands: the body (while it is still apart
+    // from the parts), the parts placed so far with the newest `fresh` of
+    // them picked out, and whatever else is given.
+    bool bodyApart = true;
+    const int filmCells = draft ? 2 : 3;
+    const auto shoot = [&](const std::string& caption, double secondsLong, int fresh, std::vector<Painted> extra) {
+        if (!film.on) return;
+        std::vector<Painted> parts;
+        if (bodyApart) parts.push_back({body.tessellate(filmCells, filmCells), kPaint});
+        const int count = static_cast<int>(car.instances.size());
+        for (int i = 0; i < count; ++i) {
+            const nurbs::Instance& instance = car.instances[static_cast<std::size_t>(i)];
+            const nurbs::Part& part = car.parts[static_cast<std::size_t>(instance.part)];
+            auto found = film.meshes.find(instance.name);
+            if (found == film.meshes.end()) {
+                const int cells = part.name == "rim" ? 1 : filmCells;
+                found = film.meshes.emplace(instance.name, car.placed(i).tessellate(cells, cells)).first;
+            }
+            parts.push_back({found->second, i >= count - fresh ? kHighlight : part.colour});
+        }
+        for (Painted& more : extra) parts.push_back(std::move(more));
+        record(caption, secondsLong, std::move(parts));
+        if (fresh > 0) {
+            Vec3 low{1e300, 1e300, 1e300}, high{-1e300, -1e300, -1e300};
+            for (int i = count - fresh; i < count; ++i) {
+                for (const Vec3& p : film.meshes.at(car.instances[static_cast<std::size_t>(i)].name).vertices) {
+                    low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+                    high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+                }
+            }
+            aimAt(low, high);
+        }
+    };
     const auto addPiece = [&](const char* name, const nurbs::Shell& piece, const Vec3& colour) {
         car.place(car.add(name, piece, colour));
+        shoot("5  从车身上切下零件（橙色）：" + chineseName(name), 1.3, 1, {});
     };
     double taken = 0.0;  // the volume carved out of the body
     const auto take = [&](const nurbs::Shell& cutter, const char* name) {
@@ -659,6 +907,9 @@ int build(const std::string& directory, bool draft) {
             gridCabin.push_back(sectionWithin(x, 41, 45.0));
         }
         const nurbs::Shell cabin = solidThrough(gridCabin, {});
+        bodyApart = false;
+        shoot("6  座舱：车身向里收 45 毫米的空腔，挖掉后和门窗开口相通", 2.5, 0, {{cabin.tessellate(2, 2), kHighlight}});
+        bodyApart = true;
         say("cabin", cabin);
         if (!cabin.closed()) throw std::runtime_error("the cabin did not close");
         body = nurbs::subtract(body, cabin);
@@ -667,6 +918,7 @@ int build(const std::string& directory, bool draft) {
     }
     const int bodyPart = car.add("body", body, {0.78, 0.80, 0.83});
     car.instances.insert(car.instances.begin(), nurbs::Instance{"body", bodyPart, Mat4::identity()});
+    bodyApart = false;
 
     // ---- wheels: a turned shape, cut into tyre and rim; made once, set down four times
     {
@@ -710,6 +962,7 @@ int build(const std::string& directory, bool draft) {
             car.place(tyrePart, place, std::string("tyre ") + names[k]);
             car.place(rimPart, place, std::string("rim ") + names[k]);
         }
+        shoot("7  车轮：旋转体分成轮胎和轮辋，轮辋上挖出五个凹坑，装到四个位置", 3.0, 8, {});
     }
     // ---- door mirrors: a flattened ball that reaches from inside the door out past the side
     // of the car, trimmed where it meets the body. Set so that the car is 2033 mm wide
@@ -725,6 +978,7 @@ int build(const std::string& directory, bool draft) {
         const int part = car.add("door mirror", mirror, {0.78, 0.80, 0.83});
         car.place(part, Mat4::identity(), "door mirror left");
         car.place(part, Mat4::reflection(kY), "door mirror right");
+        shoot("8  后视镜：压扁的球减去车身，左右各一个", 2.0, 2, {});
     }
 
     // ---- what came out
@@ -772,6 +1026,7 @@ int build(const std::string& directory, bool draft) {
     writePng(picture(painted, 142.0, 22.0, 1600, 900), directory + "/c200l_rear.png");
     std::printf("[%6.1f s] wrote %s/c200l.step, c200l.stl (%zu triangles), c200l_side.png, c200l_front.png, c200l_rear.png\n",
                 seconds(), directory.c_str(), everything.triangles.size());
+    if (film.on) makeFilm(directory, painted);
     return 0;
 }
 
@@ -784,6 +1039,8 @@ int main(int argc, char** argv) {
         for (int k = 1; k < argc; ++k) {
             if (std::string(argv[k]) == "--draft") {
                 draft = true;
+            } else if (std::string(argv[k]) == "--film") {
+                film.on = true;
             } else {
                 directory = argv[k];
             }
