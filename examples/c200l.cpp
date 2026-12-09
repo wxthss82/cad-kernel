@@ -104,6 +104,22 @@ double drawnIn(double x, double z) {
     return depth * kShoulder(x) * (q < steep ? t * (2.0 - t) : 1.0 - smooth((q - steep) / (1.0 - steep)));
 }
 
+// The two ribs along the bonnet, from beside the grille back to the foot
+// of the windscreen, wider apart there: outboard of each the bonnet falls
+// away at once and less and less further out, so that the middle stands
+// up as a dome. Beyond the bonnet the line only marks where two patches of
+// the skin meet.
+const Profile kRib{{300, 550, 1100, 1350}, {0.0, 1.0, 1.0, 0.0}};
+const Profile kRibOut{{0, 300, 1300, 4882}, {150, 220, 420, 420}};
+double ribDrop(double x, double y) {
+    const double depth = 7.0, reach = 220.0, steep = 0.3;
+    const double q = (y - kRibOut(x)) / reach;
+    if (q <= 0.0 || q >= 1.0) return 0.0;
+    const auto smooth = [](double t) { return t * t * (3.0 - 2.0 * t); };
+    const double t = q / steep;
+    return depth * kRib(x) * (q < steep ? t * (2.0 - t) : 1.0 - smooth((q - steep) / (1.0 - steep)));
+}
+
 // `count` points evenly spaced along a line of many points, the ends included.
 std::vector<Vec3> evenly(const std::vector<Vec3>& dense, int count) {
     std::vector<double> along{0.0};
@@ -125,7 +141,7 @@ std::vector<Vec3> evenly(const std::vector<Vec3>& dense, int count) {
 // floor round the side up to the shoulder line, and from there to the
 // middle of the top.
 struct Outline {
-    std::vector<Vec3> below, above;
+    std::vector<Vec3> below, between, above;  // up to the shoulder, on to the rib, on to the top
 };
 Outline outline(double x) {
     const double zb = kBottom(x), zt = kTop(x), w = kHalfWidth(x), n = kSquare(x), lean = kLean(x);
@@ -138,36 +154,51 @@ Outline outline(double x) {
         const double z = zc + h * (s < 0.0 ? -1.0 : 1.0) * std::pow(std::abs(s), 2.0 / n);
         if (z > belt && zt > belt) y *= 1.0 - much * std::pow((z - belt) / (zt - belt), 1.3);
         y -= drawnIn(x, z) * std::min(1.0, y / (0.8 * w));
-        return Vec3{x, y, z};
+        return Vec3{x, y, z - ribDrop(x, y)};
     };
     const double up = (shoulderLine(x) - zc) / h;
     if (std::abs(up) >= 0.98) throw std::runtime_error("the shoulder line leaves the body");
     const double turn = std::asin((up < 0.0 ? -1.0 : 1.0) * std::pow(std::abs(up), 0.5 * n));
+    // Where the rib line crosses: the side falls inwards all the way up.
+    const double rib = kRibOut(x);
+    if (!(pointAt(turn).y > rib)) throw std::runtime_error("the rib line lies outside the shoulder");
+    double lo = turn, hi = 0.5 * kPi;
+    for (int pass = 0; pass < 100; ++pass) {
+        const double mid = 0.5 * (lo + hi);
+        (pointAt(mid).y > rib ? lo : hi) = mid;
+    }
+    const double across = 0.5 * (lo + hi);
     const int fine = 2000;
     Outline out;
     for (int i = 0; i <= fine; ++i) {
         out.below.push_back(pointAt(-0.5 * kPi + (turn + 0.5 * kPi) * i / fine));
-        out.above.push_back(pointAt(turn + (0.5 * kPi - turn) * i / fine));
+        out.between.push_back(pointAt(turn + (across - turn) * i / fine));
+        out.above.push_back(pointAt(across + (0.5 * kPi - across) * i / fine));
     }
     out.below.front().y = out.above.back().y = 0.0;
-    out.above.front() = out.below.back();
+    out.between.front() = out.below.back();
+    out.above.front() = out.between.back();
     return out;
 }
 
 // The same as `count` points evenly spaced along it.
 std::vector<Vec3> section(double x, int count) {
     Outline o = outline(x);
+    o.below.insert(o.below.end(), o.between.begin() + 1, o.between.end());
     o.below.insert(o.below.end(), o.above.begin() + 1, o.above.end());
     return evenly(o.below, count);
 }
 
-// And as so many points up to the shoulder line and so many more above it,
-// evenly spaced on either side: the point they share is on the line.
-std::vector<Vec3> sectionAtShoulder(double x, int below, int above) {
+// And as so many points up to the shoulder line, so many on to the rib
+// line and so many more above it, evenly spaced along each: the points
+// they share are on the lines.
+std::vector<Vec3> sectionAtLines(double x, int below, int between, int above) {
     const Outline o = outline(x);
     std::vector<Vec3> out = evenly(o.below, below);
-    const std::vector<Vec3> rest = evenly(o.above, above);
-    out.insert(out.end(), rest.begin() + 1, rest.end());
+    for (const auto& [part, count] : {std::pair{&o.between, between}, std::pair{&o.above, above}}) {
+        const std::vector<Vec3> rest = evenly(*part, count);
+        out.insert(out.end(), rest.begin() + 1, rest.end());
+    }
     return out;
 }
 
@@ -417,8 +448,9 @@ int build(const std::string& directory, bool draft) {
         for (const bool front : {true, false}) {
             std::vector<Vec3> outline;
             for (const Surface& patch : skin) {
-                const int n = 480 / static_cast<int>(skin.size());
+                // About every 3 mm: finer than that the points would weld together.
                 const double u = front ? patch.firstU() : patch.lastU();
+                const int n = std::clamp(static_cast<int>(patch.isoU(u).length() / 3.0), 16, 600);
                 if (!outline.empty()) outline.pop_back();  // the corner, once
                 for (int i = 0; i <= n; ++i) outline.push_back(patch.at(u, patch.firstV() + (patch.lastV() - patch.firstV()) * i / n));
             }
@@ -426,10 +458,10 @@ int build(const std::string& directory, bool draft) {
         }
         return nurbs::symmetric(nurbs::sew(faces), kY);
     };
-    const int pointsBelow = 36, pointsAbove = 21;
+    const int pointsBelow = 36, pointsBetween = 17, pointsAbove = 10;
     std::vector<std::vector<Vec3>> grid;
-    for (const double x : stations) grid.push_back(sectionAtShoulder(x, pointsBelow, pointsAbove));
-    nurbs::Shell body = solidThrough(grid, {pointsBelow - 1});
+    for (const double x : stations) grid.push_back(sectionAtLines(x, pointsBelow, pointsBetween, pointsAbove));
+    nurbs::Shell body = solidThrough(grid, {pointsBelow - 1, pointsBelow + pointsBetween - 2});
     say("body", body);
     if (!body.closed()) throw std::runtime_error("the body did not close");
     const nurbs::Shell whole = body;  // before anything is cut out of it
