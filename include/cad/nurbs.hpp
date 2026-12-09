@@ -228,6 +228,11 @@ Surface ruled(const Curve& a, const Curve& b);
 Surface loft(const std::vector<Curve>& curves, int degree = 3);
 // The smooth surface through a grid of points, grid[i][j] along u and v.
 Surface interpolate(const std::vector<std::vector<Vec3>>& grid, int degreeU = 3, int degreeV = 3);
+// The same as patches side by side along v: each is smooth, and they meet
+// exactly along the given columns of the grid (grid[i][crease] for every i),
+// where the whole may have a crease. The columns are inner ones, in rising order.
+std::vector<Surface> interpolateCreased(const std::vector<std::vector<Vec3>>& grid, const std::vector<int>& creases,
+                                        int degreeU = 3, int degreeV = 3);
 Surface sphere(const Vec3& centre, double radius);
 Surface cylinder(const Vec3& base, const Vec3& axis, double radius, double height);
 Surface torus(const Vec3& centre, const Vec3& axis, double majorRadius, double minorRadius);

@@ -86,37 +86,26 @@ const Profile kLean{{1150, 1500, 2100, 3300, 3900, 4250}, {0.0, 0.14, 0.20, 0.20
 double waist(double x) { return 960.0 + 40.0 * std::clamp((x - 1300.0) / 2800.0, 0.0, 1.0); }
 
 // The line along the side, from the front wheel arch to the tail lamp:
-// below it the side is drawn in, most just under the line and less and
-// less further down, so that the line stands out as a shoulder.
+// below it the side is drawn in, at once just under the line and less and
+// less further down, so that the line stands out as a crease. Ahead of the
+// wheel arch it only marks where the two halves of the skin meet, and
+// drops with the bonnet.
 const Profile kShoulder{{900, 1600, 4200, 4700}, {0.0, 1.0, 1.0, 0.0}};
-double shoulderLine(double x) { return 885.0 + 30.0 * std::clamp((x - 1300.0) / 3200.0, 0.0, 1.0); }
+const Profile kShoulderDrop{{0, 250, 450, 700, 900}, {330, 265, 205, 125, 0}};
+double shoulderLine(double x) {
+    return 885.0 + 30.0 * std::clamp((x - 1300.0) / 3200.0, 0.0, 1.0) - kShoulderDrop(x);
+}
 double drawnIn(double x, double z) {
-    const double depth = 12.0, reach = 330.0, steep = 0.36;
+    const double depth = 14.0, reach = 330.0, steep = 0.3;
     const double q = (shoulderLine(x) - z) / reach;
     if (q <= 0.0 || q >= 1.0) return 0.0;
     const auto smooth = [](double t) { return t * t * (3.0 - 2.0 * t); };
-    return depth * kShoulder(x) * (q < steep ? smooth(q / steep) : 1.0 - smooth((q - steep) / (1.0 - steep)));
+    const double t = q / steep;
+    return depth * kShoulder(x) * (q < steep ? t * (2.0 - t) : 1.0 - smooth((q - steep) / (1.0 - steep)));
 }
 
-// Half a cross-section at a station: from the middle of the floor round
-// the side to the middle of the top, as `count` points evenly spaced along it.
-std::vector<Vec3> section(double x, int count) {
-    const double zb = kBottom(x), zt = kTop(x), w = kHalfWidth(x), n = kSquare(x), lean = kLean(x);
-    const double zc = 0.5 * (zb + zt), h = 0.5 * (zt - zb), belt = waist(x);
-    const double cabin = std::clamp((zt - belt) / 150.0, 0.0, 1.0);
-    const double much = cabin * cabin * (3.0 - 2.0 * cabin) * lean;
-    const int fine = 4000;
-    std::vector<Vec3> dense;
-    for (int i = 0; i <= fine; ++i) {
-        const double angle = -0.5 * kPi + kPi * i / fine;
-        const double c = std::max(std::cos(angle), 0.0), s = std::sin(angle);
-        double y = w * std::pow(c, 2.0 / n);
-        const double z = zc + h * (s < 0.0 ? -1.0 : 1.0) * std::pow(std::abs(s), 2.0 / n);
-        if (z > belt && zt > belt) y *= 1.0 - much * std::pow((z - belt) / (zt - belt), 1.3);
-        y -= drawnIn(x, z) * std::min(1.0, y / (0.8 * w));
-        dense.push_back({x, y, z});
-    }
-    dense.front().y = dense.back().y = 0.0;
+// `count` points evenly spaced along a line of many points, the ends included.
+std::vector<Vec3> evenly(const std::vector<Vec3>& dense, int count) {
     std::vector<double> along{0.0};
     for (std::size_t i = 1; i < dense.size(); ++i) along.push_back(along.back() + (dense[i] - dense[i - 1]).length());
     std::vector<Vec3> out;
@@ -129,6 +118,56 @@ std::vector<Vec3> section(double x, int count) {
     }
     out.front() = dense.front();
     out.back() = dense.back();
+    return out;
+}
+
+// Half a cross-section at a station, finely drawn: from the middle of the
+// floor round the side up to the shoulder line, and from there to the
+// middle of the top.
+struct Outline {
+    std::vector<Vec3> below, above;
+};
+Outline outline(double x) {
+    const double zb = kBottom(x), zt = kTop(x), w = kHalfWidth(x), n = kSquare(x), lean = kLean(x);
+    const double zc = 0.5 * (zb + zt), h = 0.5 * (zt - zb), belt = waist(x);
+    const double cabin = std::clamp((zt - belt) / 150.0, 0.0, 1.0);
+    const double much = cabin * cabin * (3.0 - 2.0 * cabin) * lean;
+    const auto pointAt = [&](double angle) {
+        const double c = std::max(std::cos(angle), 0.0), s = std::sin(angle);
+        double y = w * std::pow(c, 2.0 / n);
+        const double z = zc + h * (s < 0.0 ? -1.0 : 1.0) * std::pow(std::abs(s), 2.0 / n);
+        if (z > belt && zt > belt) y *= 1.0 - much * std::pow((z - belt) / (zt - belt), 1.3);
+        y -= drawnIn(x, z) * std::min(1.0, y / (0.8 * w));
+        return Vec3{x, y, z};
+    };
+    const double up = (shoulderLine(x) - zc) / h;
+    if (std::abs(up) >= 0.98) throw std::runtime_error("the shoulder line leaves the body");
+    const double turn = std::asin((up < 0.0 ? -1.0 : 1.0) * std::pow(std::abs(up), 0.5 * n));
+    const int fine = 2000;
+    Outline out;
+    for (int i = 0; i <= fine; ++i) {
+        out.below.push_back(pointAt(-0.5 * kPi + (turn + 0.5 * kPi) * i / fine));
+        out.above.push_back(pointAt(turn + (0.5 * kPi - turn) * i / fine));
+    }
+    out.below.front().y = out.above.back().y = 0.0;
+    out.above.front() = out.below.back();
+    return out;
+}
+
+// The same as `count` points evenly spaced along it.
+std::vector<Vec3> section(double x, int count) {
+    Outline o = outline(x);
+    o.below.insert(o.below.end(), o.above.begin() + 1, o.above.end());
+    return evenly(o.below, count);
+}
+
+// And as so many points up to the shoulder line and so many more above it,
+// evenly spaced on either side: the point they share is on the line.
+std::vector<Vec3> sectionAtShoulder(double x, int below, int above) {
+    const Outline o = outline(x);
+    std::vector<Vec3> out = evenly(o.below, below);
+    const std::vector<Vec3> rest = evenly(o.above, above);
+    out.insert(out.end(), rest.begin() + 1, rest.end());
     return out;
 }
 
@@ -147,19 +186,7 @@ std::vector<Vec3> sectionWithin(double x, int count, double depth) {
         dense.push_back(p);
     }
     dense.front().y = dense.back().y = 0.0;
-    std::vector<double> along{0.0};
-    for (std::size_t i = 1; i < dense.size(); ++i) along.push_back(along.back() + (dense[i] - dense[i - 1]).length());
-    std::vector<Vec3> out;
-    std::size_t at = 0;
-    for (int k = 0; k < count; ++k) {
-        const double want = along.back() * k / (count - 1);
-        while (at + 2 < dense.size() && along[at + 1] < want) ++at;
-        const double t = (want - along[at]) / (along[at + 1] - along[at]);
-        out.push_back(dense[at] + (dense[at + 1] - dense[at]) * std::clamp(t, 0.0, 1.0));
-    }
-    out.front() = dense.front();
-    out.back() = dense.back();
-    return out;
+    return evenly(dense, count);
 }
 
 // How far out the side of the body is at a station and a height.
@@ -380,22 +407,29 @@ int build(const std::string& directory, bool draft) {
     // ---- the body: a skin through cross-sections, closed at the ends, and its mirror image
     const std::vector<double> stations{0,    40,   120,  250,  450,  700,  950,  1150, 1300, 1450, 1650, 1850, 2050, 2300,
                                        2600, 2900, 3200, 3450, 3700, 3900, 4100, 4300, 4500, 4650, 4780, 4850, kLength};
-    // A solid from half cross-sections: a skin through them, flat ends, and the mirror image.
-    const auto solidThrough = [](const std::vector<std::vector<Vec3>>& grid) {
-        const Surface skin = nurbs::interpolate(grid, 3, 3);
-        const auto endOutline = [&](double u) {
+    // A solid from half cross-sections: a skin through them (in patches that
+    // meet along the given columns of points, where it may have a crease),
+    // flat ends, and the mirror image.
+    const auto solidThrough = [](const std::vector<std::vector<Vec3>>& grid, const std::vector<int>& creases) {
+        const std::vector<Surface> skin = nurbs::interpolateCreased(grid, creases, 3, 3);
+        std::vector<nurbs::TrimmedSurface> faces;
+        for (const Surface& patch : skin) faces.push_back(nurbs::trimmed(patch));
+        for (const bool front : {true, false}) {
             std::vector<Vec3> outline;
-            const int n = 480;
-            for (int i = 0; i <= n; ++i) outline.push_back(skin.at(u, skin.firstV() + (skin.lastV() - skin.firstV()) * i / n));
-            return outline;
-        };
-        return nurbs::symmetric(nurbs::sew({nurbs::trimmed(skin), nurbs::flat(endOutline(skin.firstU())),
-                                            nurbs::flat(endOutline(skin.lastU()))}),
-                                kY);
+            for (const Surface& patch : skin) {
+                const int n = 480 / static_cast<int>(skin.size());
+                const double u = front ? patch.firstU() : patch.lastU();
+                if (!outline.empty()) outline.pop_back();  // the corner, once
+                for (int i = 0; i <= n; ++i) outline.push_back(patch.at(u, patch.firstV() + (patch.lastV() - patch.firstV()) * i / n));
+            }
+            faces.push_back(nurbs::flat(outline));
+        }
+        return nurbs::symmetric(nurbs::sew(faces), kY);
     };
+    const int pointsBelow = 36, pointsAbove = 21;
     std::vector<std::vector<Vec3>> grid;
-    for (const double x : stations) grid.push_back(section(x, 41));
-    nurbs::Shell body = solidThrough(grid);
+    for (const double x : stations) grid.push_back(sectionAtShoulder(x, pointsBelow, pointsAbove));
+    nurbs::Shell body = solidThrough(grid, {pointsBelow - 1});
     say("body", body);
     if (!body.closed()) throw std::runtime_error("the body did not close");
     const nurbs::Shell whole = body;  // before anything is cut out of it
@@ -434,7 +468,7 @@ int build(const std::string& directory, bool draft) {
     for (const double x : stations) {
         if (x >= 700.0 && x <= 4500.0) gridWithin.push_back(sectionWithin(x, 41, glassThickness));
     }
-    const nurbs::Shell within = solidThrough(gridWithin);
+    const nurbs::Shell within = solidThrough(gridWithin, {});
     say("body within the glass", within);
     if (!within.closed()) throw std::runtime_error("the body within the glass did not close");
     const auto addGlass = [&](const char* name, const nurbs::Shell& block) {
@@ -565,7 +599,7 @@ int build(const std::string& directory, bool draft) {
         for (const double x : {1360.0, 1450.0, 1650.0, 1850.0, 2050.0, 2300.0, 2600.0, 2900.0, 3200.0, 3340.0}) {
             gridCabin.push_back(sectionWithin(x, 41, 45.0));
         }
-        const nurbs::Shell cabin = solidThrough(gridCabin);
+        const nurbs::Shell cabin = solidThrough(gridCabin, {});
         say("cabin", cabin);
         if (!cabin.closed()) throw std::runtime_error("the cabin did not close");
         body = nurbs::subtract(body, cabin);
@@ -624,7 +658,7 @@ int build(const std::string& directory, bool draft) {
     {
         const double x = 1480.0, z = 1030.0, y = sideAt(x, z);
         const nurbs::Shell ball = nurbs::sew({nurbs::trimmed(nurbs::sphere({0, 0, 0}, 1.0))})
-                                      .transformed(Mat4::translation({x, y + 145.7, z}) * Mat4::rotation({0, 0, 1}, 0.25) *
+                                      .transformed(Mat4::translation({x, y + 145.9, z}) * Mat4::rotation({0, 0, 1}, 0.25) *
                                                    Mat4::rotation({1, 0, 0}, 0.30) * Mat4::scaling({64, 182, 74}));
         const nurbs::Shell mirror = nurbs::subtract(ball, whole);
         say("door mirror", mirror);

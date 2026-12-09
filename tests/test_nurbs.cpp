@@ -2808,6 +2808,66 @@ TEST(nurbs_rounded_edges_of_shells) {
     CHECK_THROWS(nurbs::rounded(holed, {{4.1 + R, 3.9, 3.0}}, 0.0));
 }
 
+TEST(nurbs_grids_with_creases) {
+    // A roof with a ridge that rises and falls along its length.
+    const int nu = 7, nv = 9, ridge = 4;
+    const auto height = [](double x, double y) {
+        return 3.0 - 0.5 * std::abs(y) + 0.3 * std::sin(kPi * x / 6.0) * (1.0 - std::abs(y) / 4.0);
+    };
+    std::vector<std::vector<Vec3>> grid(nu);
+    for (int i = 0; i < nu; ++i) {
+        for (int j = 0; j < nv; ++j) grid[i].push_back({1.0 * i, -4.0 + j, height(i, -4.0 + j)});
+    }
+    const std::vector<Surface> halves = nurbs::interpolateCreased(grid, {ridge});
+    CHECK(halves.size() == 2);
+    const Surface& a = halves[0];
+    const Surface& b = halves[1];
+    // Each passes through its points, and both have the ridge as an edge: the same curve.
+    double off = 0.0, apart = 0.0, smoothest = 1.0;
+    for (const int i : {0, 3, 6}) {  // where the parameter is known: the ends and, by symmetry, the middle
+        const double u = a.firstU() + (a.lastU() - a.firstU()) * i / (nu - 1);
+        off = std::max(off, (a.at(u, a.firstV()) - grid[i][0]).length());
+        off = std::max(off, (a.at(u, a.lastV()) - grid[i][ridge]).length());
+        off = std::max(off, (b.at(u, b.lastV()) - grid[i][nv - 1]).length());
+    }
+    for (int k = 0; k <= 200; ++k) {
+        const double u = a.firstU() + (a.lastU() - a.firstU()) * k / 200.0;
+        apart = std::max(apart, (a.at(u, a.lastV()) - b.at(u, b.firstV())).length());
+        smoothest = std::min(smoothest, 1.0 - dot(a.normal(u, a.lastV()), b.normal(u, b.firstV())));
+        // Neither side rises above the ridge it ends at.
+        CHECK(a.at(u, a.lastV() - 0.05 * (a.lastV() - a.firstV())).z < a.at(u, a.lastV()).z);
+    }
+    CHECK_NEAR(off, 0.0, 1e-12);
+    CHECK_NEAR(apart, 0.0, 1e-12);
+    CHECK(smoothest > 0.05);  // a real corner all along
+    // One smooth surface through the same points rounds the ridge off and
+    // swings out beside it instead.
+    const Surface smooth = nurbs::interpolate(grid);
+    const double mid = 0.5 * (smooth.firstV() + smooth.lastV());
+    CHECK(1.0 - dot(smooth.normal(smooth.firstU(), mid - 1e-6), smooth.normal(smooth.firstU(), mid + 1e-6)) < 1e-6);
+
+    // The halves close a solid with flat ends, walls and floor.
+    const auto end = [&](double x) {
+        return nurbs::flat({{x, -4, 0}, {x, 4, 0}, {x, 4, 1}, {x, 0, 3}, {x, -4, 1}});
+    };
+    const nurbs::Shell house = nurbs::sew({nurbs::trimmed(a), nurbs::trimmed(b), end(0.0), end(6.0),
+                                           nurbs::flat({{0, -4, 0}, {6, -4, 0}, {6, -4, 1}, {0, -4, 1}}),
+                                           nurbs::flat({{0, 4, 0}, {6, 4, 0}, {6, 4, 1}, {0, 4, 1}}),
+                                           nurbs::flat({{0, -4, 0}, {6, -4, 0}, {6, 4, 0}, {0, 4, 0}})});
+    CHECK(house.closed());
+    CHECK(house.faces.size() == 7);
+    CHECK_NEAR(std::abs(house.volume()), 6.0 * 16.0 + 1.2 * 12.0 / kPi, 0.05);
+    // A hole drilled down through the ridge cuts both halves.
+    const nurbs::Shell drill = nurbs::prism(nurbs::circle({3.1, 0.07, -1.0}, {0, 0, 1}, 0.9), Vec3{0, 0, 6});
+    const nurbs::Shell drilled = nurbs::subtract(house, drill);
+    CHECK(drilled.closed());
+    CHECK(std::abs(drilled.volume()) < std::abs(house.volume()) - 6.0);
+
+    CHECK_THROWS(nurbs::interpolateCreased(grid, {0}));
+    CHECK_THROWS(nurbs::interpolateCreased(grid, {nv - 1}));
+    CHECK_THROWS(nurbs::interpolateCreased(grid, {5, 3}));
+}
+
 TEST(nurbs_faces_with_many_holes) {
     // A plate with a grid of holes of different sizes, and a notch in its
     // rim between two of them: every hole has to be joined to the rim (or

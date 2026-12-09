@@ -1478,21 +1478,17 @@ Surface loft(const std::vector<Curve>& curves, int degree) {
     return fromRows(rows, false, sections.front().degree, sections.front().knots);
 }
 
-Surface interpolate(const std::vector<std::vector<Vec3>>& grid, int degreeU, int degreeV) {
-    const char* who = "nurbs::interpolate: ";
-    checkGrid(grid, who);
-    if (degreeU < 1 || degreeV < 1) bad(std::string(who) + "the degrees must be 1 or more");
+namespace {
+
+// The surface through columns j0..j1 of a grid, with the parameters along u given.
+Surface throughColumns(const std::vector<std::vector<Vec3>>& grid, int j0, int j1, int p, int degreeV,
+                       const std::vector<double>& paramsU, const std::vector<double>& knotsU, const char* who) {
     const int nu = static_cast<int>(grid.size());
-    const int nv = count(grid.front());
-    const int p = std::min(degreeU, nu - 1);
+    const int nv = j1 - j0 + 1;
     const int q = std::min(degreeV, nv - 1);
-    std::vector<std::vector<Vec3>> columns(idx(nv));
-    for (int j = 0; j < nv; ++j) {
-        for (int i = 0; i < nu; ++i) columns[idx(j)].push_back(grid[idx(i)][idx(j)]);
-    }
-    const std::vector<double> paramsU = sharedParameters(columns, who);
-    const std::vector<double> paramsV = sharedParameters(grid, who);
-    const std::vector<double> knotsU = averagedKnots(paramsU, p);
+    std::vector<std::vector<Vec3>> part(idx(nu));
+    for (int i = 0; i < nu; ++i) part[idx(i)].assign(grid[idx(i)].begin() + j0, grid[idx(i)].begin() + j1 + 1);
+    const std::vector<double> paramsV = sharedParameters(part, who);
     const std::vector<double> knotsV = averagedKnots(paramsV, q);
 
     // First along v through every row of points, then along u through the
@@ -1500,8 +1496,12 @@ Surface interpolate(const std::vector<std::vector<Vec3>>& grid, int degreeU, int
     std::vector<std::vector<H4>> along(idx(nu));
     for (int i = 0; i < nu; ++i) {
         std::vector<H4> Q;
-        for (const Vec3& point : grid[idx(i)]) Q.push_back(lift(point, 1.0));
+        for (const Vec3& point : part[idx(i)]) Q.push_back(lift(point, 1.0));
         along[idx(i)] = interpolateH(q, knotsV, paramsV, Q);
+        // The ends are the points themselves, to the last bit, so that
+        // patches side by side share their edge exactly.
+        along[idx(i)].front() = Q.front();
+        along[idx(i)].back() = Q.back();
     }
     std::vector<Curve> rows;
     for (int j = 0; j < nv; ++j) {
@@ -1510,6 +1510,43 @@ Surface interpolate(const std::vector<std::vector<Vec3>>& grid, int degreeU, int
         rows.push_back(lowered(p, interpolateH(p, knotsU, paramsU, Q), knotsU));
     }
     return fromRows(rows, true, q, knotsV);
+}
+
+}  // namespace
+
+std::vector<Surface> interpolateCreased(const std::vector<std::vector<Vec3>>& grid, const std::vector<int>& creases,
+                                        int degreeU, int degreeV) {
+    const char* who = "nurbs::interpolateCreased: ";
+    checkGrid(grid, who);
+    if (degreeU < 1 || degreeV < 1) bad(std::string(who) + "the degrees must be 1 or more");
+    const int nu = static_cast<int>(grid.size());
+    const int nv = count(grid.front());
+    for (std::size_t k = 0; k < creases.size(); ++k) {
+        if (creases[k] <= (k == 0 ? 0 : creases[k - 1]) || creases[k] >= nv - 1) {
+            bad(std::string(who) + "the creases must be inner columns of the grid, in rising order");
+        }
+    }
+    const int p = std::min(degreeU, nu - 1);
+    std::vector<std::vector<Vec3>> columns(idx(nv));
+    for (int j = 0; j < nv; ++j) {
+        for (int i = 0; i < nu; ++i) columns[idx(j)].push_back(grid[idx(i)][idx(j)]);
+    }
+    // One set of parameters along u for every patch: only then is the
+    // column two patches share the same curve in both.
+    const std::vector<double> paramsU = sharedParameters(columns, who);
+    const std::vector<double> knotsU = averagedKnots(paramsU, p);
+    std::vector<Surface> patches;
+    int from = 0;
+    for (std::size_t k = 0; k <= creases.size(); ++k) {
+        const int to = k < creases.size() ? creases[k] : nv - 1;
+        patches.push_back(throughColumns(grid, from, to, p, degreeV, paramsU, knotsU, who));
+        from = to;
+    }
+    return patches;
+}
+
+Surface interpolate(const std::vector<std::vector<Vec3>>& grid, int degreeU, int degreeV) {
+    return interpolateCreased(grid, {}, degreeU, degreeV).front();
 }
 
 Surface sphere(const Vec3& centre, double radius) {
@@ -2483,21 +2520,36 @@ struct SurfacePair {
         double stray = 0.0;
         // Parameters far apart for points close in space: a seam or a pole
         // lies between them, and half way between the parameters is nowhere.
-        if (std::abs(q.ua - p.ua) > 0.5 * (a->lastU() - a->firstU()) ||
-            std::abs(q.va - p.va) > 0.5 * (a->lastV() - a->firstV())) {
+        const bool seamA = std::abs(q.ua - p.ua) > 0.5 * (a->lastU() - a->firstU()) ||
+                           std::abs(q.va - p.va) > 0.5 * (a->lastV() - a->firstV());
+        const bool seamB = std::abs(q.ub - p.ub) > 0.5 * (b->lastU() - b->firstU()) ||
+                           std::abs(q.vb - p.vb) > 0.5 * (b->lastV() - b->firstV());
+        if (seamA) {
             const std::pair<double, double> uv = a->closestParameters(middle);
             m.ua = uv.first;
             m.va = uv.second;
         } else {
             stray = std::max(stray, astray(a->at(m.ua, m.va)));
         }
-        if (std::abs(q.ub - p.ub) > 0.5 * (b->lastU() - b->firstU()) ||
-            std::abs(q.vb - p.vb) > 0.5 * (b->lastV() - b->firstV())) {
+        if (seamB) {
             const std::pair<double, double> uv = b->closestParameters(middle);
             m.ub = uv.first;
             m.vb = uv.second;
         } else {
             stray = std::max(stray, astray(b->at(m.ub, m.vb)));
+        }
+        // The same share of the way between the parameters must also be the
+        // same place on both surfaces: a face cut part of the way along is
+        // cut there on each by its own parameters, and a surface whose
+        // parameter does not run evenly along a straight line (the wall of
+        // a prism against a plane) would be cut somewhere else.
+        if (!seamA && !seamB) {
+            const Vec3 unit = chord / length;
+            for (const double t : {0.25, 0.5, 0.75}) {
+                const Vec3 onA = a->at(p.ua + (q.ua - p.ua) * t, p.va + (q.va - p.va) * t);
+                const Vec3 onB = b->at(p.ub + (q.ub - p.ub) * t, p.vb + (q.vb - p.vb) * t);
+                stray = std::max(stray, std::abs(dot(onA - onB, unit)));
+            }
         }
         if (!settle(m, middle, chord / length)) return false;
         const double sag = (m.p - middle).length();
