@@ -2677,6 +2677,55 @@ TEST(nurbs_sewing_at_a_sharp_edge) {
     CHECK(watertight(wedge.tessellate(2, 2)));
 }
 
+TEST(nurbs_welding_loops_drawn_finer_than_the_tolerance) {
+    // A small part cut out of a large body keeps the tolerance of the
+    // body. Here that is 0.5, and the round floor of a blind hole is drawn
+    // with points 0.8 apart: each within the welding distance of the next,
+    // all the way round. Taken for one point, the rim of the floor would
+    // be no edge at all: the plug would count as closed while its floor
+    // hung on nothing, and would be written to a file without it.
+    const auto half = [](double side) {
+        const Vec3 c[8] = {{0, 0, 300},   {200, 0, 300}, {0, side * 400, 300}, {200, side * 400, 300},
+                           {0, 0, 800},   {200, 0, 800}, {0, side * 400, 800}, {200, side * 400, 800}};
+        const int sides[5][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {2, 3, 6, 7}, {0, 2, 4, 6}, {1, 3, 5, 7}};
+        std::vector<nurbs::TrimmedSurface> plates;
+        for (const auto& q : sides) plates.push_back(nurbs::trimmed(nurbs::bilinear(c[q[0]], c[q[1]], c[q[2]], c[q[3]])));
+        return plates;
+    };
+    std::vector<nurbs::TrimmedSurface> plates = half(1.0);
+    for (nurbs::TrimmedSurface& plate : half(-1.0)) plates.push_back(std::move(plate));
+    const nurbs::Shell block = nurbs::sew(std::move(plates), 0.5);
+    CHECK(block.closed());
+    const double radius = 64.0, depth = 60.0;
+    const nurbs::Shell cutter = nurbs::prism(nurbs::circle({-40, 0, 533}, {1, 0, 0}, radius), Vec3{40 + depth, 0, 0})
+                                    .rotated({0, 0, 533}, {1, 0, 0}, 0.4);
+    const nurbs::Carved carved = nurbs::carve(block, cutter);
+    CHECK(carved.piece.closed());
+    CHECK(carved.rest.closed());
+    CHECK_NEAR(carved.piece.volume(), kPi * radius * radius * depth, 2e-5 * kPi * radius * radius * depth);
+    CHECK_NEAR(carved.piece.volume() + carved.rest.volume(), block.volume(), 1e-6 * block.volume());
+    for (const nurbs::Shell* shell : {&carved.piece, &carved.rest}) {
+        const nurbs::ShellTopology topology = shell->topology();
+        std::vector<int> uses(topology.edges.size(), 0);
+        double round = 0.0;  // the length of the edges that close on themselves
+        for (const std::vector<nurbs::ShellLoop>& loops : topology.faces) {
+            for (const nurbs::ShellLoop& loop : loops) {
+                CHECK(!loop.edges.empty());
+                for (const std::pair<int, bool>& use : loop.edges) ++uses[static_cast<std::size_t>(use.first)];
+            }
+        }
+        for (std::size_t e = 0; e < topology.edges.size(); ++e) {
+            CHECK(uses[e] == 2);
+            const nurbs::ShellEdge& edge = topology.edges[e];
+            if (edge.start != edge.end) continue;
+            for (std::size_t k = 0; k + 1 < edge.points.size(); ++k) round += (edge.points[k + 1] - edge.points[k]).length();
+        }
+        // The rim of the floor, once: a polygon inside the circle.
+        CHECK(round > 0.995 * 2.0 * kPi * radius);
+        CHECK(round < 2.0 * kPi * radius + 1e-9);
+    }
+}
+
 TEST(nurbs_rounded_edges_of_shells) {
     // A block with a blind round hole. The rim of the hole sticks out:
     // rounding it takes away a ring whose section is a square corner less a

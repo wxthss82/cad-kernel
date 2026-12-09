@@ -285,12 +285,19 @@ struct Rolling {
         for (double& s : along) s /= along.back();
 
         // Through some of the stations, and through more until the others
-        // are met within the tolerance as well.
-        for (std::size_t count = std::min<std::size_t>(M, 9);; count = std::min(M, 2 * count - 1)) {
+        // are met within the tolerance as well: between every two taken,
+        // the one that is missed by most joins them. So the surface gets
+        // its spans where the ball's path bends, and few along a straight
+        // run.
+        std::vector<char> taken(M, 0);
+        {
+            const std::size_t count = std::min<std::size_t>(M, 9);
+            for (std::size_t i = 0; i < count; ++i) taken[count == 1 ? 0 : (i * (M - 1) + (count - 1) / 2) / (count - 1)] = 1;
+        }
+        for (;;) {
             std::vector<std::size_t> chosen;
-            for (std::size_t i = 0; i < count; ++i) {
-                const std::size_t k = count == 1 ? 0 : (i * (M - 1) + (count - 1) / 2) / (count - 1);
-                if (chosen.empty() || k > chosen.back()) chosen.push_back(k);
+            for (std::size_t k = 0; k < M; ++k) {
+                if (taken[k]) chosen.push_back(k);
             }
             std::vector<double> params;
             std::vector<Vec3> onA, onB, corner, weight;
@@ -307,15 +314,27 @@ struct Rolling {
             const Curve rowB = makeCurve(degree, over.through(onB), over.knots());
             const Curve rowCorner = makeCurve(degree, over.through(corner), over.knots());
             const Curve rowWeight = makeCurve(degree, over.through(weight), over.knots());
-            double worst = 0.0;
-            for (std::size_t k = 0; k < M; ++k) {
-                const double w = rowWeight.at(along[k]).x;
-                worst = std::max({worst, (rowA.at(along[k]) - stations[k].onA).length(),
-                                  (rowB.at(along[k]) - stations[k].onB).length(),
-                                  w > 1e-9 ? (rowCorner.at(along[k]) * (1.0 / w) - stations[k].corner).length()
-                                           : 1e300});
+            bool more = false;
+            for (std::size_t c = 0; c + 1 < chosen.size(); ++c) {
+                double worst = tolerance;
+                std::size_t at = M;
+                for (std::size_t k = chosen[c] + 1; k < chosen[c + 1]; ++k) {
+                    const double w = rowWeight.at(along[k]).x;
+                    const double miss = std::max({(rowA.at(along[k]) - stations[k].onA).length(),
+                                                  (rowB.at(along[k]) - stations[k].onB).length(),
+                                                  w > 1e-9 ? (rowCorner.at(along[k]) * (1.0 / w) - stations[k].corner).length()
+                                                           : 1e300});
+                    if (miss > worst) {
+                        worst = miss;
+                        at = k;
+                    }
+                }
+                if (at < M) {
+                    taken[at] = 1;
+                    more = true;
+                }
             }
-            if (worst > tolerance && chosen.size() < M) continue;
+            if (more) continue;
             std::vector<Vec3> points;
             std::vector<double> weights;
             for (std::size_t i = 0; i < rowA.points.size(); ++i) {

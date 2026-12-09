@@ -940,10 +940,18 @@ struct Welder {
     // of the next, leads from one to the other. Whoever asks about one of
     // them later gets its group, whatever order the asking comes in: one
     // at a time, a point could be taken for its neighbour by one face and
-    // not by another.
+    // not by another. A group stops growing at six times the tolerance
+    // across, though: the points of a loop drawn finer than the tolerance are a
+    // chain from end to end, and the loop is not a point.
     Welder(double tolerance, const std::vector<Vec3>& seeds) : tolerance_(tolerance) {
         std::vector<std::uint32_t> parent(seeds.size());
         for (std::size_t i = 0; i < seeds.size(); ++i) parent[i] = static_cast<std::uint32_t>(i);
+        std::vector<Vec3> low = seeds, high = seeds;  // the box round each group, kept at its root
+        const auto joined = [&](std::uint32_t a, std::uint32_t b) {
+            const Vec3 lo{std::min(low[a].x, low[b].x), std::min(low[a].y, low[b].y), std::min(low[a].z, low[b].z)};
+            const Vec3 hi{std::max(high[a].x, high[b].x), std::max(high[a].y, high[b].y), std::max(high[a].z, high[b].z)};
+            return std::pair{lo, hi};
+        };
         const auto root = [&](std::uint32_t i) {
             while (parent[i] != i) i = parent[i] = parent[parent[i]];
             return i;
@@ -958,7 +966,14 @@ struct Welder {
                         const auto found = cells.find({cx + dx, cy + dy, cz + dz});
                         if (found == cells.end()) continue;
                         for (const std::uint32_t k : found->second) {
-                            if ((seeds[k] - p).length() <= tolerance_) parent[root(static_cast<std::uint32_t>(i))] = root(k);
+                            if ((seeds[k] - p).length() > tolerance_) continue;
+                            const std::uint32_t mine = root(static_cast<std::uint32_t>(i)), theirs = root(k);
+                            if (mine == theirs) continue;
+                            const std::pair<Vec3, Vec3> box = joined(mine, theirs);
+                            if ((box.second - box.first).length() > 6.0 * tolerance_) continue;
+                            parent[mine] = theirs;
+                            low[theirs] = box.first;
+                            high[theirs] = box.second;
                         }
                     }
                 }

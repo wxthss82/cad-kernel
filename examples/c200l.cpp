@@ -5,7 +5,10 @@
 //
 // x runs from the nose to the tail, y to the left, z up from the road; mm.
 //
-//   cad_c200l [directory]     writes c200l.step, c200l.stl and three pictures
+//   cad_c200l [directory] [--draft]     writes c200l.step, c200l.stl and three pictures
+//
+// --draft leaves the rounded edges of the rims out and meshes more coarsely:
+// about half the time, for trying a change of shape.
 
 #include <algorithm>
 #include <array>
@@ -67,9 +70,12 @@ struct Profile {
 };
 
 // The car seen from the side and from above.
-const Profile kTop{{0, 40, 120, 300, 700, 1100, 1300, 1500, 1800, 2100, 2500, 2900, 3300, 3700, 4000, 4200, 4600, 4800, 4882},
-                   {590, 650, 705, 760, 850, 930, 985, 1120, 1310, 1420, 1461, 1455, 1410, 1270, 1140, 1090, 1060, 1020, 940}};
-const Profile kBottom{{0, 60, 200, 600, 4200, 4650, 4820, 4882}, {360, 270, 200, 170, 180, 240, 330, 420}};
+// (A long bonnet that starts high above an upright nose, the roof at its
+// highest over the front seats and falling in one sweep to a short, high
+// boot lid: the outline of this generation of the C-Class.)
+const Profile kTop{{0, 40, 120, 300, 700, 1100, 1300, 1500, 1800, 2100, 2500, 2900, 3300, 3700, 4000, 4250, 4600, 4800, 4882},
+                   {690, 735, 775, 815, 872, 935, 985, 1120, 1310, 1425, 1461, 1456, 1422, 1305, 1182, 1104, 1076, 1046, 1000}};
+const Profile kBottom{{0, 60, 200, 600, 4200, 4650, 4820, 4882}, {320, 255, 200, 170, 180, 240, 320, 385}};
 const Profile kHalfWidth{{0, 60, 200, 500, 1000, 2000, 3500, 4300, 4650, 4820, 4882},
                          {560, 700, 810, 880, 905, 910, 910, 895, 850, 760, 640}};
 // How square the cross-section is (2 is an ellipse), and how much the
@@ -356,7 +362,7 @@ Image picture(const std::vector<Painted>& parts, double azimuth, double elevatio
     return image;
 }
 
-int build(const std::string& directory) {
+int build(const std::string& directory, bool draft) {
     // ---- the body: a skin through cross-sections, closed at the ends, and its mirror image
     const std::vector<double> stations{0,    40,   120,  250,  450,  700,  950,  1150, 1300, 1450, 1650, 1850, 2050, 2300,
                                        2600, 2900, 3200, 3450, 3700, 3900, 4100, 4300, 4500, 4650, 4780, 4850, kLength};
@@ -462,6 +468,33 @@ int build(const std::string& directory) {
         addPiece("rear door right", carve(right, parting.mirrored(kY), "rear door right"), paint);
         addPiece("front door right", right, paint);
     }
+    // Lamps and grille, each an outline seen from the front or from behind,
+    // pushed into the body. The headlamps are slim and narrow towards the
+    // grille; the grille is wider at the bottom than at the top, with the
+    // star on a round badge in its middle; the tail lamps are flat
+    // triangles that point inwards.
+    {
+        const Vec3 lens{0.92, 0.93, 0.90}, red{0.62, 0.04, 0.05}, black{0.10, 0.10, 0.11}, chrome{0.86, 0.87, 0.88};
+        // (Its lower edge rises outwards: it has to cross the rim of the flat
+        // of the nose, which falls outwards there, and not run along it.)
+        const std::vector<Vec3> headOutline{{-60, 310, 638}, {-60, 560, 650}, {-60, 800, 692},
+                                            {-60, 842, 768}, {-60, 600, 762}, {-60, 330, 706}};
+        const nurbs::Shell head = nurbs::prism(rounded(headOutline, 22.0), Vec3{420, 0, 0});
+        addPiece("headlamp left", take(head, "headlamp left"), lens);
+        addPiece("headlamp right", take(head.mirrored(kY), "headlamp right"), lens);
+        const std::vector<Vec3> tailOutline{{4950, 805, 872}, {4950, 812, 978}, {4950, 520, 990},
+                                            {4950, 250, 968}, {4950, 250, 928}, {4950, 500, 888}};
+        const nurbs::Shell tail = nurbs::prism(rounded(tailOutline, 18.0), Vec3{-250, 0, 0});
+        addPiece("tail lamp left", take(tail, "tail lamp left"), red);
+        addPiece("tail lamp right", take(tail.mirrored(kY), "tail lamp right"), red);
+        // The outline of the grille begins on its side: not in the middle, where the halves of the body meet.
+        const std::vector<Vec3> grilleOutline{{-60, 300, 640}, {-60, 362, 420}, {-60, -362, 420}, {-60, -300, 640}};
+        nurbs::Shell grille = take(nurbs::prism(rounded(grilleOutline, 45.0), Vec3{200, 0, 0}), "grille");
+        const nurbs::Shell badge =
+            nurbs::prism(nurbs::circle({-40, 0, 533}, {1, 0, 0}, 64.0), Vec3{100, 0, 0}).rotated({0, 0, 533}, {1, 0, 0}, 0.4);
+        addPiece("star", carve(grille, badge, "star"), chrome);
+        addPiece("grille", grille, black);
+    }
     // Bonnet and boot lid: cut from above, down to a level clear above
     // the wheel arches. Each outline begins on a side, away from the middle.
     {
@@ -470,16 +503,6 @@ int build(const std::string& directory) {
         addPiece("bonnet", take(nurbs::prism(rounded(bonnet, 70.0), Vec3{0, 0, -565}), "bonnet"), paint);
         const std::vector<Vec3> lid{{4150, 600, 1300}, {4690, 600, 1300}, {4690, -600, 1300}, {4150, -600, 1300}};
         addPiece("boot lid", take(nurbs::prism(rounded(lid, 60.0), Vec3{0, 0, -370}), "boot lid"), paint);
-    }
-    // Lamps and grille.
-    {
-        const nurbs::Shell head = box({-60, 425, 612}, {395, 600, 148});
-        addPiece("headlamp left", take(head, "headlamp left"), {0.92, 0.93, 0.90});
-        addPiece("headlamp right", take(head.mirrored(kY), "headlamp right"), {0.92, 0.93, 0.90});
-        const nurbs::Shell tail = box({4705, 372, 852}, {260, 600, 143});
-        addPiece("tail lamp left", take(tail, "tail lamp left"), {0.62, 0.04, 0.05});
-        addPiece("tail lamp right", take(tail.mirrored(kY), "tail lamp right"), {0.62, 0.04, 0.05});
-        addPiece("grille", take(box({-60, -335, 402}, {185, 670, 163}), "grille"), {0.10, 0.10, 0.11});
     }
     // Bumpers: the lower front and rear of the body, each back to the
     // middle of its wheel arch. Cut last, so that the grille keeps its
@@ -539,7 +562,7 @@ int build(const std::string& directory) {
             if (!rim.closed()) throw std::runtime_error("a pocket left the rim open");
             // The edge round the mouth of the pocket and the one round its floor, rounded.
             const Vec3 mouth = at(r1, 0) + kY * (w - 38.0), foot = at(r1, 0);
-            rim = nurbs::rounded(rim, {mouth, foot}, 4.0);
+            if (!draft) rim = nurbs::rounded(rim, {mouth, foot}, 4.0);
         }
         say("rim", rim);
         const int tyrePart = car.add("tyre", tyre, {0.05, 0.05, 0.05});
@@ -553,11 +576,12 @@ int build(const std::string& directory) {
         }
     }
     // ---- door mirrors: a flattened ball that reaches from inside the door out past the side
-    // of the car, trimmed where it meets the body
+    // of the car, trimmed where it meets the body. Set so that the car is 2033 mm wide
+    // over them, the figure published for this generation of the C-Class.
     {
         const double x = 1480.0, z = 1030.0, y = sideAt(x, z);
         const nurbs::Shell ball = nurbs::sew({nurbs::trimmed(nurbs::sphere({0, 0, 0}, 1.0))})
-                                      .transformed(Mat4::translation({x, y + 140.0, z}) * Mat4::rotation({0, 0, 1}, 0.25) *
+                                      .transformed(Mat4::translation({x, y + 145.4, z}) * Mat4::rotation({0, 0, 1}, 0.25) *
                                                    Mat4::rotation({1, 0, 0}, 0.30) * Mat4::scaling({64, 182, 74}));
         const nurbs::Shell mirror = nurbs::subtract(ball, whole);
         say("door mirror", mirror);
@@ -599,7 +623,7 @@ int build(const std::string& directory) {
         const nurbs::Part& part = car.parts[static_cast<std::size_t>(car.instances[static_cast<std::size_t>(i)].part)];
         // The rounded edges of the rim have a span at every place the ball was
         // set down: one cell to the span is fine enough there.
-        const int cells = part.name == "rim" ? 1 : 3;
+        const int cells = part.name == "rim" ? 1 : draft ? 2 : 3;
         painted.push_back({car.placed(i).tessellate(cells, cells), part.colour});
         const TriMesh& mesh = painted.back().mesh;
         const std::uint32_t base = static_cast<std::uint32_t>(everything.vertices.size());
@@ -619,7 +643,16 @@ int build(const std::string& directory) {
 
 int main(int argc, char** argv) {
     try {
-        return build(argc > 1 ? argv[1] : "out");
+        bool draft = false;
+        std::string directory = "out";
+        for (int k = 1; k < argc; ++k) {
+            if (std::string(argv[k]) == "--draft") {
+                draft = true;
+            } else {
+                directory = argv[k];
+            }
+        }
+        return build(directory, draft);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "c200l: %s\n", error.what());
         return 1;
