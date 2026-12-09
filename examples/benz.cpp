@@ -1,16 +1,16 @@
-// A saloon car in the proportions of the Mercedes-Benz C 200 L (long-wheelbase
-// C-Class, W206): 4882 mm long, 1820 mm wide, 1461 mm high, 2954 mm between
+// A Mercedes-Benz saloon, in the proportions of the published figures of
+// the long-wheelbase saloon: 4882 mm long, 1820 mm wide, 1461 mm high, 2954 mm between
 // the axles. The shape is drawn from those published figures and from what
 // such a car looks like; it is not the maker's data.
 //
 // x runs from the nose to the tail, y to the left, z up from the road; mm.
 //
-//   cad_c200l [directory] [--draft] [--film]   writes c200l.step, c200l.stl and three pictures
+//   cad_benz [directory] [--draft] [--film]   writes benz.step, benz.stl and three pictures
 //
 // --draft leaves the rounded edges of the rims out and meshes more coarsely:
 // about half the time, for trying a change of shape.
-// --film also writes c200l_film.mp4, the car being built step by step
-// (through ffmpeg, which must be on the path), and c200l_film_captions.tsv,
+// --film also writes benz_film.mp4, the car being built step by step
+// (through ffmpeg, which must be on the path), and benz_film_captions.tsv,
 // what to say over each step: start and end in seconds, and the text.
 
 #include <algorithm>
@@ -31,6 +31,7 @@
 #include "cad/io.hpp"
 #include "cad/nurbs.hpp"
 #include "cad/render.hpp"
+#include "showcase.hpp"
 
 using namespace cad;
 using nurbs::Curve;
@@ -38,52 +39,31 @@ using nurbs::Surface;
 
 namespace {
 
+using namespace showcase;
+
 const double kLength = 4882.0, kWidth = 1820.0, kHeight = 1461.0, kWheelbase = 2954.0;
 const double kFrontAxle = 830.0, kRearAxle = kFrontAxle + kWheelbase;
 const double kTyreRadius = 328.0, kTyreWidth = 225.0, kRimRadius = 216.0;  // 225/50 R 17
 const double kTrack = 1590.0;
 
 const Vec3 kY{0, 1, 0};
-
-// A smooth curve through values at stations that never overshoots them
-// (monotone cubic, after Fritsch and Carlson).
-struct Profile {
-    std::vector<double> x, y;
-
-    double operator()(double at) const {
-        const std::size_t n = x.size();
-        if (at <= x.front()) return y.front();
-        if (at >= x.back()) return y.back();
-        std::vector<double> slope(n - 1), tangent(n);
-        for (std::size_t i = 0; i + 1 < n; ++i) slope[i] = (y[i + 1] - y[i]) / (x[i + 1] - x[i]);
-        tangent[0] = slope[0];
-        tangent[n - 1] = slope[n - 2];
-        for (std::size_t i = 1; i + 1 < n; ++i) {
-            if (slope[i - 1] * slope[i] <= 0.0) {
-                tangent[i] = 0.0;
-            } else {
-                const double a = x[i] - x[i - 1], b = x[i + 1] - x[i];
-                tangent[i] = (3.0 * (a + b)) / ((2.0 * b + a) / slope[i - 1] + (b + 2.0 * a) / slope[i]);
-            }
-        }
-        std::size_t i = 0;
-        while (at > x[i + 1]) ++i;
-        const double h = x[i + 1] - x[i], t = (at - x[i]) / h;
-        const double t2 = t * t, t3 = t2 * t;
-        return (2 * t3 - 3 * t2 + 1) * y[i] + (t3 - 2 * t2 + t) * h * tangent[i] + (-2 * t3 + 3 * t2) * y[i + 1] +
-               (t3 - t2) * h * tangent[i + 1];
-    }
-};
+const Vec3 kPaint{0.78, 0.80, 0.83};
 
 // The car seen from the side and from above.
 // (A long bonnet that starts high above an upright nose, the roof at its
 // highest over the front seats and falling in one sweep to a short, high
-// boot lid: the outline of this generation of the C-Class.)
-const Profile kTop{{0, 40, 120, 300, 700, 1100, 1300, 1500, 1800, 2100, 2500, 2900, 3300, 3700, 4000, 4250, 4600, 4800, 4882},
-                   {690, 735, 775, 815, 872, 935, 985, 1120, 1310, 1425, 1461, 1456, 1422, 1305, 1182, 1104, 1076, 1046, 1000}};
-const Profile kBottom{{0, 60, 200, 600, 4200, 4650, 4820, 4882}, {320, 255, 200, 170, 180, 240, 320, 385}};
-const Profile kHalfWidth{{0, 60, 200, 500, 1000, 2000, 3500, 4300, 4650, 4820, 4882},
-                         {560, 700, 810, 880, 905, 910, 910, 895, 850, 760, 640}};
+// boot lid: the outline of the current saloon.)
+// The nose and the tail are rounded off in every direction: over the last
+// few centimetres the top comes down, the floor comes up and the sides
+// come in, so that what is left of the end is a small patch.
+const Profile kTop{{0, 10, 30, 60, 120, 300, 700, 1100, 1300, 1500, 1800, 2100, 2500, 2900, 3300, 3700, 4000, 4250, 4600,
+                    4700, 4780, 4830, 4860, 4875, 4882},
+                   {610, 650, 690, 722, 770, 815, 872, 935, 985, 1120, 1310, 1425, 1461, 1456, 1422, 1305, 1182, 1104, 1076,
+                    1063, 1046, 1030, 1005, 975, 930}};
+const Profile kBottom{{0, 10, 30, 60, 120, 200, 600, 4200, 4650, 4750, 4820, 4855, 4875, 4882},
+                      {400, 350, 305, 270, 235, 205, 170, 180, 240, 280, 330, 380, 430, 490}};
+const Profile kHalfWidth{{0, 8, 25, 55, 100, 160, 250, 500, 1000, 2000, 3500, 4300, 4600, 4700, 4780, 4830, 4860, 4875, 4882},
+                         {300, 420, 520, 610, 690, 750, 810, 880, 905, 910, 910, 895, 860, 830, 770, 700, 610, 500, 320}};
 // How square the cross-section is (2 is an ellipse), and how much the
 // cabin leans in above the waist.
 const Profile kSquare{{0, 500, 1500, 3500, 4882}, {2.6, 3.2, 3.6, 3.6, 2.8}};
@@ -116,7 +96,7 @@ double drawnIn(double x, double z) {
 // up as a dome. Beyond the bonnet the line only marks where two patches of
 // the skin meet.
 const Profile kRib{{300, 550, 1100, 1350}, {0.0, 1.0, 1.0, 0.0}};
-const Profile kRibOut{{0, 300, 1300, 4882}, {150, 220, 420, 420}};
+const Profile kRibOut{{0, 300, 1300, 4500, 4800, 4860, 4882}, {150, 220, 420, 420, 380, 300, 120}};
 double ribDrop(double x, double y) {
     const double depth = 7.0, reach = 220.0, steep = 0.3;
     const double q = (y - kRibOut(x)) / reach;
@@ -139,23 +119,6 @@ double sillIn(double x, double z) {
     const auto smooth = [](double t) { return t * t * (3.0 - 2.0 * t); };
     const double t = q / steep;
     return depth * kSill(x) * (q < steep ? t * (2.0 - t) : 1.0 - smooth((q - steep) / (1.0 - steep)));
-}
-
-// `count` points evenly spaced along a line of many points, the ends included.
-std::vector<Vec3> evenly(const std::vector<Vec3>& dense, int count) {
-    std::vector<double> along{0.0};
-    for (std::size_t i = 1; i < dense.size(); ++i) along.push_back(along.back() + (dense[i] - dense[i - 1]).length());
-    std::vector<Vec3> out;
-    std::size_t at = 0;
-    for (int k = 0; k < count; ++k) {
-        const double want = along.back() * k / (count - 1);
-        while (at + 2 < dense.size() && along[at + 1] < want) ++at;
-        const double t = (want - along[at]) / (along[at + 1] - along[at]);
-        out.push_back(dense[at] + (dense[at + 1] - dense[at]) * std::clamp(t, 0.0, 1.0));
-    }
-    out.front() = dense.front();
-    out.back() = dense.back();
-    return out;
 }
 
 // Half a cross-section at a station, finely drawn: from the middle of the
@@ -256,278 +219,6 @@ double sideAt(double x, double z) {
     return y;
 }
 
-// A closed curve along a polygon with its corners rounded.
-Curve rounded(const std::vector<Vec3>& corners, double radius) {
-    const std::size_t n = corners.size();
-    std::vector<Vec3> control{(corners[0] + corners[1]) * 0.5};
-    for (std::size_t k = 1; k <= n; ++k) {
-        const Vec3& before = corners[(k - 1) % n];
-        const Vec3& here = corners[k % n];
-        const Vec3& after = corners[(k + 1) % n];
-        const double r = std::min({radius, 0.4 * (here - before).length(), 0.4 * (after - here).length()});
-        control.push_back(here + (before - here).normalized() * r);
-        control.push_back(here);
-        control.push_back(here + (after - here).normalized() * r);
-    }
-    control.push_back(control.front());
-    return nurbs::uniform(2, control);
-}
-
-nurbs::Shell box(const Vec3& o, const Vec3& d) {
-    const Vec3 c[8] = {o, o + Vec3{d.x, 0, 0}, o + Vec3{0, d.y, 0}, o + Vec3{d.x, d.y, 0},
-                       o + Vec3{0, 0, d.z}, o + Vec3{d.x, 0, d.z}, o + Vec3{0, d.y, d.z}, o + d};
-    const int sides[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 4, 5}, {2, 3, 6, 7}, {0, 2, 4, 6}, {1, 3, 5, 7}};
-    std::vector<nurbs::TrimmedSurface> plates;
-    for (const auto& q : sides) plates.push_back(nurbs::trimmed(nurbs::bilinear(c[q[0]], c[q[1]], c[q[2]], c[q[3]])));
-    return nurbs::sew(plates);
-}
-
-double seconds() {
-    static const auto start = std::chrono::steady_clock::now();
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-}
-
-void say(const char* what, const nurbs::Shell& shell) {
-    std::printf("[%6.1f s] %-22s %3zu faces, %s", seconds(), what, shell.faces.size(),
-                shell.closed() ? "closed" : "OPEN");
-    if (shell.closed() && !shell.faces.empty()) std::printf(", %.4f m3", shell.volume() * 1e-9);
-    if (!shell.closed()) std::printf(" (%d edges unmatched)", shell.openEdges);
-    std::printf("\n");
-    std::fflush(stdout);
-}
-
-// Where a shell that should be closed is not: the stretches of edge that
-// only one face has.
-void showGaps(const char* what, const nurbs::Shell& shell) {
-    if (shell.faces.empty() || shell.closed()) return;
-    const nurbs::ShellTopology topology = shell.topology();
-    std::vector<int> uses(topology.edges.size(), 0);
-    std::vector<int> face(topology.edges.size(), 0);
-    for (std::size_t f = 0; f < topology.faces.size(); ++f) {
-        for (const nurbs::ShellLoop& loop : topology.faces[f]) {
-            for (const std::pair<int, bool>& use : loop.edges) {
-                ++uses[static_cast<std::size_t>(use.first)];
-                face[static_cast<std::size_t>(use.first)] = static_cast<int>(f);
-            }
-        }
-    }
-    int shown = 0;
-    for (std::size_t e = 0; e < topology.edges.size() && shown < 14; ++e) {
-        if (uses[e] == 2) continue;
-        const nurbs::ShellEdge& edge = topology.edges[e];
-        double length = 0.0;
-        for (std::size_t i = 1; i < edge.points.size(); ++i) length += (edge.points[i] - edge.points[i - 1]).length();
-        const Vec3& a = edge.points.front();
-        const Vec3& b = edge.points.back();
-        std::fprintf(stderr, "   %s: edge used %d times (face %d, %zu points, %.2f long) from (%.1f %.1f %.1f) to (%.1f %.1f %.1f)\n",
-                     what, uses[e], face[e], edge.points.size(), length, a.x, a.y, a.z, b.x, b.y, b.z);
-        ++shown;
-    }
-}
-
-// What a cutter holds of the body, taken out of the body: the piece keeps
-// the body's outer surface, flush with what is left.
-nurbs::Shell carve(nurbs::Shell& body, const nurbs::Shell& cutter, const char* name) {
-    if (!cutter.closed()) throw std::runtime_error(std::string("the cutter for the ") + name + " is not closed");
-    nurbs::Carved carved = nurbs::carve(body, cutter);
-    nurbs::Shell& piece = carved.piece;
-    nurbs::Shell& rest = carved.rest;
-    if (piece.faces.empty() || !piece.closed() || !rest.closed()) {
-        showGaps("piece", piece);
-        showGaps("rest", rest);
-        throw std::runtime_error(std::string("carving the ") + name + " did not give two closed solids: the piece has " +
-                                 std::to_string(piece.faces.size()) + " faces and " + std::to_string(piece.openEdges) +
-                                 " unmatched edges, the rest " + std::to_string(rest.faces.size()) + " faces and " +
-                                 std::to_string(rest.openEdges));
-    }
-    body = std::move(rest);
-    say(name, piece);
-    return piece;
-}
-
-// ---- pictures
-
-struct Painted {
-    TriMesh mesh;
-    Vec3 colour;
-};
-
-// The meshes seen from a direction (degrees round from the nose towards
-// the left side, and up), without perspective. Framed to fit them, or
-// with `centre` in the middle and `across` mm from side to side.
-Image picture(const std::vector<Painted>& parts, double azimuth, double elevation, int width, int height,
-              const Vec3* centre = nullptr, double across = 0.0) {
-    const double a = azimuth * kPi / 180.0, e = elevation * kPi / 180.0;
-    const Vec3 toEye{-std::cos(e) * std::cos(a), std::cos(e) * std::sin(a), std::sin(e)};
-    const Vec3 right = cross(Vec3{0, 0, 1}, toEye).normalized();
-    const Vec3 up = cross(toEye, right);
-    const Vec3 light = (toEye + up * 0.7 + right * 0.4).normalized();
-    double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
-    for (const Painted& part : parts) {
-        for (const Vec3& p : part.mesh.vertices) {
-            x0 = std::min(x0, dot(p, right));
-            x1 = std::max(x1, dot(p, right));
-            y0 = std::min(y0, dot(p, up));
-            y1 = std::max(y1, dot(p, up));
-        }
-    }
-    const int fine = 2;  // samples per pixel each way
-    const int W = width * fine, H = height * fine;
-    const double scale = centre ? W / across : 0.92 * std::min(W / (x1 - x0), H / (y1 - y0));
-    const double cx = centre ? dot(*centre, right) : 0.5 * (x0 + x1), cy = centre ? dot(*centre, up) : 0.5 * (y0 + y1);
-    std::vector<double> depth(static_cast<std::size_t>(W) * H, -1e300);
-    std::vector<Vec3> shade(static_cast<std::size_t>(W) * H, Vec3{1, 1, 1});
-    std::vector<int> owner(static_cast<std::size_t>(W) * H, -1);  // which part is seen
-    for (int row = 0; row < H; ++row) {  // a pale ground, darker towards the bottom
-        const double t = static_cast<double>(row) / H;
-        for (int col = 0; col < W; ++col) shade[static_cast<std::size_t>(row) * W + col] = Vec3{0.93, 0.94, 0.96} * (1.0 - 0.12 * t);
-    }
-    for (std::size_t which = 0; which < parts.size(); ++which) {
-        const Painted& part = parts[which];
-        for (const auto& t : part.mesh.triangles) {
-            const Vec3& A = part.mesh.vertices[t[0]];
-            const Vec3& B = part.mesh.vertices[t[1]];
-            const Vec3& C = part.mesh.vertices[t[2]];
-            const Vec3 normal = cross(B - A, C - A).normalized();
-            const double facing = dot(normal, toEye);
-            const double lit = 0.30 + 0.62 * std::abs(dot(normal, light)) +
-                               0.25 * std::pow(std::max(dot(normal, (light + toEye).normalized()), 0.0), 40.0);
-            const Vec3 colour = part.colour * std::min(lit, 1.6) * (facing < 0.0 ? 0.55 : 1.0);
-            double px[3], py[3], pz[3];
-            const Vec3* corner[3] = {&A, &B, &C};
-            for (int k = 0; k < 3; ++k) {
-                px[k] = 0.5 * W + (dot(*corner[k], right) - cx) * scale;
-                py[k] = 0.5 * H - (dot(*corner[k], up) - cy) * scale;
-                pz[k] = dot(*corner[k], toEye);
-            }
-            const double area = (px[1] - px[0]) * (py[2] - py[0]) - (px[2] - px[0]) * (py[1] - py[0]);
-            if (std::abs(area) < 1e-12) continue;
-            const int c0 = std::max(0, static_cast<int>(std::floor(std::min({px[0], px[1], px[2]}))));
-            const int c1 = std::min(W - 1, static_cast<int>(std::ceil(std::max({px[0], px[1], px[2]}))));
-            const int r0 = std::max(0, static_cast<int>(std::floor(std::min({py[0], py[1], py[2]}))));
-            const int r1 = std::min(H - 1, static_cast<int>(std::ceil(std::max({py[0], py[1], py[2]}))));
-            for (int row = r0; row <= r1; ++row) {
-                for (int col = c0; col <= c1; ++col) {
-                    const double x = col + 0.5, y = row + 0.5;
-                    const double w0 = ((px[1] - x) * (py[2] - y) - (px[2] - x) * (py[1] - y)) / area;
-                    const double w1 = ((px[2] - x) * (py[0] - y) - (px[0] - x) * (py[2] - y)) / area;
-                    const double w2 = 1.0 - w0 - w1;
-                    if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0) continue;
-                    const double z = w0 * pz[0] + w1 * pz[1] + w2 * pz[2];
-                    const std::size_t at = static_cast<std::size_t>(row) * W + col;
-                    if (z > depth[at]) {
-                        depth[at] = z;
-                        shade[at] = colour;
-                        owner[at] = static_cast<int>(which);
-                    }
-                }
-            }
-        }
-    }
-    // A dark line where one part ends and the next begins (the gaps between
-    // panels) and where a part steps back sharply (the pockets of a rim
-    // seen head on).
-    const double step = 30.0;  // mm between neighbouring samples
-    std::vector<char> seam(owner.size(), 0);
-    for (int row = 0; row + 1 < H; ++row) {
-        for (int col = 0; col + 1 < W; ++col) {
-            const std::size_t at = static_cast<std::size_t>(row) * W + col;
-            for (const std::size_t next : {at + 1, at + static_cast<std::size_t>(W)}) {
-                if (owner[at] < 0 || owner[next] < 0) continue;
-                if (owner[at] != owner[next] || std::abs(depth[at] - depth[next]) > step) seam[at] = seam[next] = 1;
-            }
-        }
-    }
-    for (std::size_t at = 0; at < seam.size(); ++at) {
-        if (seam[at]) shade[at] = shade[at] * 0.35;
-    }
-    Image image;
-    image.width = width;
-    image.height = height;
-    image.rgb.resize(static_cast<std::size_t>(width) * height * 3);
-    for (int row = 0; row < height; ++row) {
-        for (int col = 0; col < width; ++col) {
-            Vec3 sum;
-            for (int dy = 0; dy < fine; ++dy) {
-                for (int dx = 0; dx < fine; ++dx) sum = sum + shade[static_cast<std::size_t>(row * fine + dy) * W + col * fine + dx];
-            }
-            sum = sum / static_cast<double>(fine * fine);
-            const double channel[3] = {sum.x, sum.y, sum.z};
-            for (int k = 0; k < 3; ++k) {
-                image.rgb[(static_cast<std::size_t>(row) * width + col) * 3 + k] =
-                    static_cast<std::uint8_t>(std::lround(255.0 * std::pow(std::clamp(channel[k], 0.0, 1.0), 1.0 / 2.2)));
-            }
-        }
-    }
-    return image;
-}
-
-// ---- the film of the build (--film)
-
-struct Scene {
-    std::string caption;  // a caption that starts with # is a title
-    std::vector<Painted> parts;
-    double seconds = 1.0;
-    bool reveal = false;  // the parts come into sight one after the other
-    // Where the camera turns to, when the scene says: the direction (as for
-    // a picture), the point in the middle and how many mm across.
-    bool aimed = false;
-    double azimuth = 0.0, elevation = 24.0, across = 5600.0;
-    Vec3 look{2441.0, 0.0, 650.0};
-};
-struct Film {
-    bool on = false;
-    std::vector<Scene> scenes;
-    std::map<std::string, TriMesh> meshes;  // of the placed parts, by name
-};
-Film film;
-
-const Vec3 kPaint{0.78, 0.80, 0.83}, kHighlight{0.96, 0.46, 0.10}, kLineColour{0.12, 0.36, 0.86},
-    kCreaseColour{0.86, 0.14, 0.10};
-
-void record(const std::string& caption, double seconds, std::vector<Painted> parts, bool reveal = false) {
-    if (film.on) film.scenes.push_back({caption, std::move(parts), seconds, reveal});
-}
-
-// A strip reaching `across` either way of a line of points: the line, as
-// a picture can show it.
-TriMesh ribbon(const std::vector<Vec3>& line, const Vec3& across) {
-    TriMesh mesh;
-    for (const Vec3& p : line) {
-        mesh.vertices.push_back(p - across);
-        mesh.vertices.push_back(p + across);
-    }
-    for (std::uint32_t i = 0; i + 1 < line.size(); ++i) {
-        const std::uint32_t a = 2 * i;
-        mesh.triangles.push_back({a, a + 1, a + 3});
-        mesh.triangles.push_back({a, a + 3, a + 2});
-    }
-    return mesh;
-}
-
-std::vector<Vec3> mirroredLine(std::vector<Vec3> line) {
-    for (Vec3& p : line) p.y = -p.y;
-    return line;
-}
-
-// Turns the camera of the last scene towards what lies within a box: from
-// its side of the car (from the left when it is in the middle), closer the
-// smaller it is.
-void aimAt(const Vec3& low, const Vec3& high) {
-    if (!film.on || film.scenes.empty()) return;
-    Scene& scene = film.scenes.back();
-    const Vec3 middle = (low + high) * 0.5, centre{2441.0, 0.0, 650.0};
-    const Vec3 off = middle - centre;
-    const double side = std::abs(off.y) > 300.0 ? off.y : 900.0;
-    scene.aimed = true;
-    scene.azimuth = std::atan2(side, -off.x) * 180.0 / kPi;
-    scene.elevation = middle.z < 800.0 ? 14.0 : 26.0;
-    const double size = (high - low).length();
-    scene.across = std::clamp(2.0 * size + 2400.0, 3400.0, 5600.0);
-    const double pull = 1.0 - (scene.across - 3400.0) / 2200.0;  // towards the part as the view closes in
-    scene.look = centre + (middle - centre) * (0.75 * pull);
-}
-
 std::string chineseName(const std::string& name) {
     static const std::map<std::string, std::string> names{
         {"front side windows", "前侧窗玻璃"}, {"rear side windows", "后侧窗玻璃"}, {"windscreen", "前风挡玻璃"},
@@ -541,105 +232,12 @@ std::string chineseName(const std::string& name) {
     return found == names.end() ? name : found->second;
 }
 
-// The scenes as a film: the camera goes slowly round the car while it is
-// built, and once more all the way round the finished car.
-void makeFilm(const std::string& directory, const std::vector<Painted>& finished) {
-    const int width = 1280, height = 720, fps = 30;
-    std::vector<Scene> scenes = std::move(film.scenes);
-    scenes.push_back({"完成：27 种零件、34 个实例。外形按公开尺寸和照片造型，不是原厂数据", finished, 9.0, false});
-    // The title stands over the finished car.
-    for (Scene& scene : scenes) {
-        if (scene.parts.empty() && !scene.caption.empty() && scene.caption.front() == '#') scene.parts = finished;
-    }
-    struct Frame {
-        const Scene* scene;
-        double local, azimuth, elevation, across;
-        Vec3 look;
-    };
-    std::vector<Frame> frames;
-    const std::string captionsPath = directory + "/c200l_film_captions.tsv";
-    std::FILE* captions = std::fopen(captionsPath.c_str(), "w");
-    if (!captions) throw std::runtime_error("cannot write " + captionsPath);
-    // The camera eases towards where each scene wants it; where a scene
-    // does not say, it keeps going slowly round.
-    double t = 0.0, azimuth = 35.0, elevation = 24.0, across = 5600.0;
-    Vec3 look{2441.0, 0.0, 650.0};
-    const double ease = 1.0 - std::exp(-1.0 / (0.45 * fps));
-    for (std::size_t k = 0; k < scenes.size(); ++k) {
-        const Scene& scene = scenes[k];
-        const bool last = k + 1 == scenes.size();
-        const int n = static_cast<int>(std::lround(scene.seconds * fps));
-        std::fprintf(captions, "%.3f\t%.3f\t%s\n", t, t + scene.seconds, scene.caption.c_str());
-        const double from = azimuth;
-        for (int i = 0; i < n; ++i) {
-            const double local = static_cast<double>(i) / fps;
-            if (last) {
-                // Once all the way round the finished car, from where the camera is.
-                const double share = static_cast<double>(i) / n;
-                const double smooth = share * share * (3.0 - 2.0 * share);
-                azimuth = from + 360.0 * smooth;
-                elevation += (18.0 - elevation) * ease;
-                across += (5600.0 - across) * ease;
-                look = look + (Vec3{2441.0, 0.0, 650.0} - look) * ease;
-            } else if (scene.aimed) {
-                double target = scene.azimuth;
-                while (target - azimuth > 180.0) target -= 360.0;
-                while (target - azimuth < -180.0) target += 360.0;
-                azimuth += (target - azimuth) * ease;
-                elevation += (scene.elevation - elevation) * ease;
-                across += (scene.across - across) * ease;
-                look = look + (scene.look - look) * ease;
-            } else {
-                azimuth += 6.0 / fps;
-                elevation += (24.0 - elevation) * ease;
-                across += (5600.0 - across) * ease;
-                look = look + (Vec3{2441.0, 0.0, 650.0} - look) * ease;
-            }
-            frames.push_back({&scene, local, azimuth, elevation, across, look});
-        }
-        t += scene.seconds;
-    }
-    std::fclose(captions);
-
-    const std::string path = directory + "/c200l_film.mp4";
-    const std::string command = "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb24 -s " + std::to_string(width) + "x" +
-                                std::to_string(height) + " -r " + std::to_string(fps) +
-                                " -i - -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p '" + path + "'";
-    std::FILE* pipe = popen(command.c_str(), "w");
-    if (!pipe) throw std::runtime_error("cannot start ffmpeg");
-    const auto render = [&](const Frame& frame) {
-        const Scene& scene = *frame.scene;
-        if (!scene.reveal) {
-            return picture(scene.parts, frame.azimuth, frame.elevation, width, height, &frame.look, frame.across);
-        }
-        const double share = std::min(1.0, frame.local / (0.75 * scene.seconds));
-        const std::size_t shown = static_cast<std::size_t>(std::ceil(share * static_cast<double>(scene.parts.size())));
-        const std::vector<Painted> some(scene.parts.begin(), scene.parts.begin() + static_cast<std::ptrdiff_t>(shown));
-        return picture(some, frame.azimuth, frame.elevation, width, height, &frame.look, frame.across);
-    };
-    const std::size_t threads = std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8);
-    for (std::size_t start = 0; start < frames.size(); start += threads) {
-        std::vector<std::future<Image>> batch;
-        for (std::size_t k = start; k < std::min(frames.size(), start + threads); ++k) {
-            batch.push_back(std::async(std::launch::async, render, frames[k]));
-        }
-        for (std::future<Image>& image : batch) {
-            const Image done = image.get();
-            if (std::fwrite(done.rgb.data(), 1, done.rgb.size(), pipe) != done.rgb.size()) {
-                pclose(pipe);
-                throw std::runtime_error("ffmpeg stopped taking frames");
-            }
-        }
-    }
-    if (pclose(pipe) != 0) throw std::runtime_error("ffmpeg failed");
-    std::printf("[%6.1f s] wrote %s (%zu frames, %.1f s) and %s\n", seconds(), path.c_str(), frames.size(),
-                static_cast<double>(frames.size()) / fps, captionsPath.c_str());
-}
-
 int build(const std::string& directory, bool draft) {
     // ---- the body: a skin through cross-sections, closed at the ends, and its mirror image
-    const std::vector<double> stations{0,    40,   120,  250,  450,  700,  950,  1150, 1300, 1450, 1650, 1850, 2050, 2300,
-                                       2600, 2900, 3200, 3450, 3700, 3900, 4100, 4300, 4500, 4650, 4780, 4850, kLength};
+    // Close together at the ends, where the nose and the tail turn round.
+    const std::vector<double> stations{0,    8,    25,   55,   100,  160,  250,  350,  450,  700,  950,  1150, 1300,
+                                       1450, 1650, 1850, 2050, 2300, 2600, 2900, 3200, 3450, 3700, 3900, 4100, 4300,
+                                       4500, 4600, 4700, 4780, 4830, 4860, 4875, kLength};
     // A solid from half cross-sections: a skin through them (in patches that
     // meet along the given columns of points, where it may have a crease),
     // flat ends, and the mirror image.
@@ -674,7 +272,7 @@ int build(const std::string& directory, bool draft) {
     say("body", body);
     if (!body.closed()) throw std::runtime_error("the body did not close");
     if (film.on) {
-        record("#用自己写的 C++ CAD 内核，一步一步造一辆 C 200 L 风格的轿车", 3.0, {});
+        record("#用自己写的 C++ CAD 内核，一步一步造一辆奔驰轿车", 3.0, {});
         std::vector<Painted> lines;
         for (const double x : stations) {
             const std::vector<Vec3> half = section(x, 240);
@@ -723,7 +321,7 @@ int build(const std::string& directory, bool draft) {
     // ---- glass, lamps and grille: carved out of the body, flush with it
     const Vec3 dark{0.06, 0.08, 0.10};
     nurbs::Assembly car;
-    car.name = "C 200 L";
+    car.name = "Mercedes-Benz saloon";
     // A scene of the car as it stands: the body (while it is still apart
     // from the parts), the parts placed so far with the newest `fresh` of
     // them picked out, and whatever else is given.
@@ -966,7 +564,7 @@ int build(const std::string& directory, bool draft) {
     }
     // ---- door mirrors: a flattened ball that reaches from inside the door out past the side
     // of the car, trimmed where it meets the body. Set so that the car is 2033 mm wide
-    // over them, the figure published for this generation of the C-Class.
+    // over them, the published figure.
     {
         const double x = 1480.0, z = 1030.0, y = sideAt(x, z);
         const nurbs::Shell ball = nurbs::sew({nurbs::trimmed(nurbs::sphere({0, 0, 0}, 1.0))})
@@ -1006,7 +604,7 @@ int build(const std::string& directory, bool draft) {
     std::printf("everything %.4f m3; centre of the volumes at (%.0f, %.0f, %.0f)\n", total * 1e-9, centre.x, centre.y, centre.z);
 
     // ---- files
-    nurbs::writeStep(car, directory + "/c200l.step");
+    nurbs::writeStep(car, directory + "/benz.step");
     std::vector<Painted> painted;
     TriMesh everything;
     for (int i = 0; i < static_cast<int>(car.instances.size()); ++i) {
@@ -1020,13 +618,15 @@ int build(const std::string& directory, bool draft) {
         everything.vertices.insert(everything.vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
         for (const auto& t : mesh.triangles) everything.triangles.push_back({t[0] + base, t[1] + base, t[2] + base});
     }
-    writeStlBinary(everything, directory + "/c200l.stl");
-    writePng(picture(painted, 90.0, 0.0, 1600, 620), directory + "/c200l_side.png");
-    writePng(picture(painted, 38.0, 18.0, 1600, 900), directory + "/c200l_front.png");
-    writePng(picture(painted, 142.0, 22.0, 1600, 900), directory + "/c200l_rear.png");
-    std::printf("[%6.1f s] wrote %s/c200l.step, c200l.stl (%zu triangles), c200l_side.png, c200l_front.png, c200l_rear.png\n",
+    writeStlBinary(everything, directory + "/benz.stl");
+    writePng(picture(painted, 90.0, 0.0, 1600, 620), directory + "/benz_side.png");
+    writePng(picture(painted, 38.0, 18.0, 1600, 900), directory + "/benz_front.png");
+    writePng(picture(painted, 142.0, 22.0, 1600, 900), directory + "/benz_rear.png");
+    std::printf("[%6.1f s] wrote %s/benz.step, benz.stl (%zu triangles), benz_side.png, benz_front.png, benz_rear.png\n",
                 seconds(), directory.c_str(), everything.triangles.size());
-    if (film.on) makeFilm(directory, painted);
+    if (film.on) {
+        makeFilm(directory, "benz", painted, "完成：27 种零件、34 个实例。外形按公开尺寸和照片造型，不是原厂数据");
+    }
     return 0;
 }
 
@@ -1041,13 +641,15 @@ int main(int argc, char** argv) {
                 draft = true;
             } else if (std::string(argv[k]) == "--film") {
                 film.on = true;
+                film.centre = {2441.0, 0.0, 650.0};
+                film.across = 5600.0;
             } else {
                 directory = argv[k];
             }
         }
         return build(directory, draft);
     } catch (const std::exception& error) {
-        std::fprintf(stderr, "c200l: %s\n", error.what());
+        std::fprintf(stderr, "benz: %s\n", error.what());
         return 1;
     }
 }
