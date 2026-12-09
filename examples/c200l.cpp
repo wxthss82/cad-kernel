@@ -486,7 +486,7 @@ int build(const std::string& directory) {
     // lower part.
     {
         const Vec3 paint{0.78, 0.80, 0.83};
-        addPiece("front bumper", take(box({-100, -1000, 100}, {740, 2000, 428}), "front bumper"), paint);
+        addPiece("front bumper", take(box({-100, -1000, 100}, {740, 2000, 440}), "front bumper"), paint);
         addPiece("rear bumper", take(box({4000, -1000, 100}, {1000, 2000, 590}), "rear bumper"), paint);
     }
     say("body, all cut", body);

@@ -1216,6 +1216,56 @@ Shell sew(std::vector<TrimmedSurface> faces, double tolerance) {
             path = std::move(out);
         }
     }
+    // Where two faces meet at a very sharp angle, a face that cuts across
+    // both ends between them in a tip thinner than the tolerance: its loop
+    // runs out along one of them to the tip and back along the other
+    // through the same points. Such a spur holds nothing and goes. (The two
+    // sides of a seam are the same points too, but far apart in the
+    // parameters of the face.)
+    {
+        Welder welder(2.0 * shell.tolerance, loopPoints(faces));
+        for (TrimmedSurface& face : faces) {
+            const Frame frame = frameOf(face.surface);
+            for (std::size_t loop = 0; loop <= face.holes.size(); ++loop) {
+                UvPath& path = loopOf(face, loop);
+                std::vector<std::uint32_t> ids;
+                for (const std::pair<double, double>& uv : path) ids.push_back(welder.add(face.surface.at(uv.first, uv.second)));
+                const auto apart = [&](std::size_t i, std::size_t j) {
+                    const P2 a = frame.toUnit(path[i]), b = frame.toUnit(path[j]);
+                    return std::hypot(a.x - b.x, a.y - b.y);
+                };
+                for (bool again = true; again;) {
+                    again = false;
+                    const std::size_t n = path.size();
+                    for (std::size_t i = 0; i < n && !again; ++i) {
+                        // The tip: the points from i on that are one point.
+                        const std::size_t before = (i + n - 1) % n;
+                        if (ids[before] == ids[i]) continue;
+                        std::size_t count = 1;
+                        while (count < n && ids[(i + count) % n] == ids[i]) ++count;
+                        const std::size_t after = (i + count) % n;
+                        if (count + 4 > n || ids[before] != ids[after] || apart(before, after) > 0.25) continue;
+                        bool small = true;
+                        for (std::size_t k = 1; k < count; ++k) small = small && apart(i, (i + k) % n) <= 0.25;
+                        if (!small) continue;
+                        // The tip goes, and one of the two points at its foot.
+                        std::vector<char> gone(n, 0);
+                        for (std::size_t k = 0; k <= count; ++k) gone[(i + k) % n] = 1;
+                        UvPath keptPath;
+                        std::vector<std::uint32_t> keptIds;
+                        for (std::size_t k = 0; k < n; ++k) {
+                            if (gone[k]) continue;
+                            keptPath.push_back(path[k]);
+                            keptIds.push_back(ids[k]);
+                        }
+                        path = std::move(keptPath);
+                        ids = std::move(keptIds);
+                        again = true;
+                    }
+                }
+            }
+        }
+    }
     shell.faces = std::move(faces);
     shell.reversed.assign(shell.faces.size(), 0);
 

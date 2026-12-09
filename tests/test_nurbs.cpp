@@ -2656,6 +2656,27 @@ TEST(nurbs_booleans_with_cutters_of_one_length) {
     CHECK(watertight(twice.tessellate(4, 4)));
 }
 
+TEST(nurbs_sewing_at_a_sharp_edge) {
+    // A wedge with a very sharp edge (8 degrees). Near that edge its two
+    // sides are closer than the tolerance, so a point on one side and the
+    // point opposite it are taken for one, and the end face between them
+    // runs out to the edge and back through the same points. That spur
+    // holds nothing and must not keep the wedge from closing.
+    const Vec3 tip0{0, 0, 0}, tip1{0, 0, 4}, a0{10, 0.7, 0}, a1{10, 0.7, 4}, b0{10, -0.7, 0}, b1{10, -0.7, 4};
+    const double near = 0.012 / a1.x;  // 0.012 from the edge: the sides are 0.0017 apart there
+    const Vec3 onA = tip1 + (a1 - tip1) * near, onB = tip1 + (b1 - tip1) * near;
+    const nurbs::Shell wedge = nurbs::sew({nurbs::flat({tip0, a0, a1, onA, tip1}), nurbs::flat({tip0, tip1, onB, b1, b0}),
+                                           nurbs::flat({a0, b0, b1, a1}), nurbs::flat({tip0, b0, a0}),
+                                           nurbs::flat({tip1, onA, a1, b1, onB})});
+    CHECK(wedge.tolerance * 2.0 > (onA - onB).length());
+    CHECK(wedge.tolerance * 2.0 < (onA - tip1).length());
+    CHECK(wedge.closed());
+    // The end face now ends at one of the two points taken for one: it is
+    // off by no more than the tolerance along that side.
+    CHECK_NEAR(wedge.volume(), 28.0, 4.0 * 10.0 * wedge.tolerance);
+    CHECK(watertight(wedge.tessellate(2, 2)));
+}
+
 TEST(nurbs_faces_with_many_holes) {
     // A plate with a grid of holes of different sizes, and a notch in its
     // rim between two of them: every hole has to be joined to the rim (or
