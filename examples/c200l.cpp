@@ -85,6 +85,19 @@ const Profile kLean{{1150, 1500, 2100, 3300, 3900, 4250}, {0.0, 0.14, 0.20, 0.20
 
 double waist(double x) { return 960.0 + 40.0 * std::clamp((x - 1300.0) / 2800.0, 0.0, 1.0); }
 
+// The line along the side, from the front wheel arch to the tail lamp:
+// below it the side is drawn in, most just under the line and less and
+// less further down, so that the line stands out as a shoulder.
+const Profile kShoulder{{900, 1600, 4200, 4700}, {0.0, 1.0, 1.0, 0.0}};
+double shoulderLine(double x) { return 885.0 + 30.0 * std::clamp((x - 1300.0) / 3200.0, 0.0, 1.0); }
+double drawnIn(double x, double z) {
+    const double depth = 12.0, reach = 330.0, steep = 0.36;
+    const double q = (shoulderLine(x) - z) / reach;
+    if (q <= 0.0 || q >= 1.0) return 0.0;
+    const auto smooth = [](double t) { return t * t * (3.0 - 2.0 * t); };
+    return depth * kShoulder(x) * (q < steep ? smooth(q / steep) : 1.0 - smooth((q - steep) / (1.0 - steep)));
+}
+
 // Half a cross-section at a station: from the middle of the floor round
 // the side to the middle of the top, as `count` points evenly spaced along it.
 std::vector<Vec3> section(double x, int count) {
@@ -100,6 +113,7 @@ std::vector<Vec3> section(double x, int count) {
         double y = w * std::pow(c, 2.0 / n);
         const double z = zc + h * (s < 0.0 ? -1.0 : 1.0) * std::pow(std::abs(s), 2.0 / n);
         if (z > belt && zt > belt) y *= 1.0 - much * std::pow((z - belt) / (zt - belt), 1.3);
+        y -= drawnIn(x, z) * std::min(1.0, y / (0.8 * w));
         dense.push_back({x, y, z});
     }
     dense.front().y = dense.back().y = 0.0;
@@ -610,7 +624,7 @@ int build(const std::string& directory, bool draft) {
     {
         const double x = 1480.0, z = 1030.0, y = sideAt(x, z);
         const nurbs::Shell ball = nurbs::sew({nurbs::trimmed(nurbs::sphere({0, 0, 0}, 1.0))})
-                                      .transformed(Mat4::translation({x, y + 145.4, z}) * Mat4::rotation({0, 0, 1}, 0.25) *
+                                      .transformed(Mat4::translation({x, y + 145.7, z}) * Mat4::rotation({0, 0, 1}, 0.25) *
                                                    Mat4::rotation({1, 0, 0}, 0.30) * Mat4::scaling({64, 182, 74}));
         const nurbs::Shell mirror = nurbs::subtract(ball, whole);
         say("door mirror", mirror);
