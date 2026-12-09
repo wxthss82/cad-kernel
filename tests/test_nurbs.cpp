@@ -2677,6 +2677,44 @@ TEST(nurbs_sewing_at_a_sharp_edge) {
     CHECK(watertight(wedge.tessellate(2, 2)));
 }
 
+TEST(nurbs_rounded_edges_of_shells) {
+    // A block with a blind round hole. The rim of the hole sticks out:
+    // rounding it takes away a ring whose section is a square corner less a
+    // quarter circle. The foot of the hole is a corner: rounding it adds
+    // such a ring. (Pappus: section area times the way its centroid goes.)
+    const Vec3 kZ{0, 0, 1};
+    const double R = 2.0, r = 0.4, depth = 1.5;
+    const nurbs::Shell block = boxShell({0, 0, 0}, {10, 8, 3});
+    const nurbs::Shell drill =
+        nurbs::prism(nurbs::circle({4.1, 3.9, 3.0 - depth}, kZ, R), kZ * 4.0).rotated({4.1, 3.9, 0}, kZ, 0.3);
+    const nurbs::Shell holed = nurbs::subtract(block, drill);
+    CHECK(holed.closed());
+    const double section = r * r * (1.0 - kPi / 4.0);
+    const double fromWall = r * (10.0 - 3.0 * kPi) / (12.0 - 3.0 * kPi);  // of the centroid of that section
+    const double before = 240.0 - kPi * R * R * depth;
+
+    const nurbs::Shell rim = nurbs::rounded(holed, {{4.1 + R, 3.9, 3.0}}, r);
+    CHECK(rim.closed());
+    CHECK(rim.faces.size() == holed.faces.size() + 1);
+    const double afterRim = before - 2.0 * kPi * (R + fromWall) * section;
+    CHECK_NEAR(rim.volume(), afterRim, 2e-3);
+    CHECK(watertight(rim.tessellate(4, 4)));
+
+    const nurbs::Shell both = nurbs::rounded(rim, {{4.1 + R, 3.9, 3.0 - depth}}, r);
+    CHECK(both.closed());
+    CHECK_NEAR(both.volume(), afterRim + 2.0 * kPi * (R - fromWall) * section, 2e-3);
+    CHECK(watertight(both.tessellate(4, 4)));
+    // The same two edges in one call.
+    const nurbs::Shell atOnce = nurbs::rounded(holed, {{4.1 + R, 3.9, 3.0}, {4.1 + R, 3.9, 3.0 - depth}}, r);
+    CHECK_NEAR(atOnce.volume(), both.volume(), 1e-9);
+    CHECK(nurbs::stepText(both).find("MANIFOLD_SOLID_BREP") != std::string::npos);
+
+    // Refused: an edge that ends at corners, and a ball too large for the hole's wall.
+    CHECK_THROWS(nurbs::rounded(holed, {{5.0, 0.0, 0.0}}, r));
+    CHECK_THROWS(nurbs::rounded(holed, {{4.1 + R, 3.9, 3.0}}, 1.8));
+    CHECK_THROWS(nurbs::rounded(holed, {{4.1 + R, 3.9, 3.0}}, 0.0));
+}
+
 TEST(nurbs_faces_with_many_holes) {
     // A plate with a grid of holes of different sizes, and a notch in its
     // rim between two of them: every hole has to be joined to the rim (or

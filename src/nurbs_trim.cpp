@@ -887,11 +887,12 @@ UvPath& loopOf(TrimmedSurface& face, std::size_t loop) { return loop == 0 ? face
 
 // More points on a loop wherever the surface bends away from the straight
 // line between two of them by more than `chord`, and wherever two of them
-// are further apart than the triangles of a mesh with eight to the span:
-// the triangles next to the rim can be no finer than the rim.
+// are further apart than the triangles of the mesh the face is measured
+// with (eight to the span, fewer where there are many spans): the
+// triangles next to the rim can be no finer than the rim.
 void densify(const Surface& surface, UvPath& path, double chord) {
-    const double hu = (surface.lastU() - surface.firstU()) / (surface.spansU() * 8.0);
-    const double hv = (surface.lastV() - surface.firstV()) / (surface.spansV() * 8.0);
+    const double hu = (surface.lastU() - surface.firstU()) / (surface.spansU() * static_cast<double>(cellsFor(surface.spansU())));
+    const double hv = (surface.lastV() - surface.firstV()) / (surface.spansV() * static_cast<double>(cellsFor(surface.spansV())));
     UvPath out;
     const auto mix = [](const std::pair<double, double>& a, const std::pair<double, double>& b, double t) {
         return std::pair<double, double>{a.first + (b.first - a.first) * t, a.second + (b.second - a.second) * t};
@@ -2202,6 +2203,256 @@ bool Shell::contains(const Vec3& point) const {
     if (faces.empty()) return false;
     if (!closed()) cannot("nurbs::Shell::contains: the shell is open");
     return winding(tessellate(4, 4), point) > 0.5;
+}
+
+// ---- rounded edges
+
+namespace {
+
+double toStretch(const Vec3& p, const Vec3& a, const Vec3& b) {
+    const Vec3 d = b - a;
+    const double l2 = dot(d, d);
+    const double t = l2 > 0.0 ? std::clamp(dot(p - a, d) / l2, 0.0, 1.0) : 0.0;
+    return (a + d * t - p).length();
+}
+
+double toPolyline(const Vec3& p, const std::vector<Vec3>& line) {
+    double least = 1e300;
+    if (line.size() == 1) return (line.front() - p).length();
+    for (std::size_t i = 0; i + 1 < line.size(); ++i) least = std::min(least, toStretch(p, line[i], line[i + 1]));
+    return least;
+}
+
+// A line of contact as cuts for `divide`: in one piece where it stays
+// inside the parameters, and where it steps over a seam of the surface cut
+// there, each part ending exactly on the seam.
+std::vector<UvPath> cutsAlong(const Surface& surface, const UvPath& line, bool closed) {
+    const Frame frame = frameOf(surface);
+    Ring ring;
+    for (const std::pair<double, double>& uv : line) ring.push_back(frame.toUnit(uv));
+    const std::size_t n = ring.size();
+    std::vector<Ring> runs(1);
+    const std::size_t steps = closed ? n : n - 1;
+    runs.back().push_back(ring.front());
+    for (std::size_t k = 0; k < steps; ++k) {
+        const P2 a = ring[k];
+        P2 b = ring[(k + 1) % n];
+        const double jumpX = std::abs(b.x - a.x) > 0.5 ? (b.x > a.x ? -1.0 : 1.0) : 0.0;
+        const double jumpY = std::abs(b.y - a.y) > 0.5 ? (b.y > a.y ? -1.0 : 1.0) : 0.0;
+        if (jumpX == 0.0 && jumpY == 0.0) {
+            runs.back().push_back(b);
+            continue;
+        }
+        // Unrolled, b lies beyond the border: the stretch ends on the border
+        // and goes on from the other side.
+        const P2 beyond{b.x + jumpX, b.y + jumpY};
+        double t = 1.0;
+        if (jumpX != 0.0) t = std::min(t, ((jumpX > 0.0 ? 1.0 : 0.0) - a.x) / (beyond.x - a.x));
+        if (jumpY != 0.0) t = std::min(t, ((jumpY > 0.0 ? 1.0 : 0.0) - a.y) / (beyond.y - a.y));
+        t = std::clamp(t, 0.0, 1.0);
+        P2 out{a.x + (beyond.x - a.x) * t, a.y + (beyond.y - a.y) * t};
+        P2 in{out.x - jumpX, out.y - jumpY};
+        for (P2* q : {&out, &in}) {
+            q->x = std::clamp(q->x, 0.0, 1.0);
+            q->y = std::clamp(q->y, 0.0, 1.0);
+        }
+        runs.back().push_back(out);
+        runs.emplace_back();
+        runs.back().push_back(in);
+        runs.back().push_back(b);
+    }
+    if (closed && runs.size() > 1) {  // the last part runs on into the first
+        Ring joined = runs.back();
+        joined.insert(joined.end(), runs.front().begin() + 1, runs.front().end());
+        runs.front() = std::move(joined);
+        runs.pop_back();
+    }
+    std::vector<UvPath> cuts;
+    for (const Ring& run : runs) {
+        UvPath path;
+        for (const P2& q : run) path.push_back(frame.fromUnit(q));
+        if (path.size() >= 2) cuts.push_back(std::move(path));
+    }
+    return cuts;
+}
+
+Shell roundedAt(const Shell& shell, const Vec3& near, double radius) {
+    const ShellTopology topology = shell.topology();
+    std::size_t e = topology.edges.size();
+    double least = 1e300;
+    for (std::size_t k = 0; k < topology.edges.size(); ++k) {
+        const double d = toPolyline(near, topology.edges[k].points);
+        if (d < least) {
+            least = d;
+            e = k;
+        }
+    }
+    if (e == topology.edges.size()) bad("nurbs::rounded: the shell has no edges");
+    const ShellEdge& edge = topology.edges[e];
+    if (edge.start != edge.end || edge.points.size() < 4) {
+        cannot("nurbs::rounded: the edge does not run all the way round between two faces; only such edges can be rounded so far");
+    }
+    std::vector<std::size_t> users;
+    for (std::size_t f = 0; f < topology.faces.size(); ++f) {
+        for (const ShellLoop& loop : topology.faces[f]) {
+            for (const std::pair<int, bool>& use : loop.edges) {
+                if (static_cast<std::size_t>(use.first) == e) users.push_back(f);
+            }
+        }
+    }
+    if (users.size() != 2 || users[0] == users[1]) cannot("nurbs::rounded: the edge is not one between two faces");
+
+    // At a point in the middle of the edge: on each face, which way the
+    // outside is and which way the face lies.
+    const Vec3 middle = edge.points[edge.points.size() / 2];
+    struct Side {
+        Vec3 outwards, into, du, dv;
+        std::pair<double, double> uv;
+    };
+    const auto sideOf = [&](std::size_t f, const Vec3& middle) {
+        const TrimmedSurface& face = shell.faces[f];
+        const Frame frame = frameOf(face.surface);
+        double nearest = 1e300;
+        Side side;
+        for (std::size_t loop = 0; loop <= face.holes.size(); ++loop) {
+            const UvPath& path = loop == 0 ? face.outer : face.holes[loop - 1];
+            const Ring ring = toRing(frame, path);
+            const std::size_t n = ring.size();
+            if (n < 3) continue;
+            // A face goes round its outer loop anticlockwise and round its
+            // holes clockwise: with itself on the left.
+            const bool asGiven = (signedArea(ring) > 0.0) == (loop == 0);
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::pair<double, double> uv = frame.fromUnit(ring[i]);
+                const SurfacePoint here = face.surface.evaluate(uv.first, uv.second);
+                const double d = (here.p - middle).length();
+                if (d >= nearest) continue;
+                P2 before = ring[(i + n - 1) % n], after = ring[(i + 1) % n];
+                if (!asGiven) std::swap(before, after);
+                const double tx = after.x - before.x, ty = after.y - before.y;
+                // To the left of the way round, in the parameters, then in space.
+                const Vec3 into = here.du * (-ty * frame.du) + here.dv * (tx * frame.dv);
+                const Vec3 normal = cad::cross(here.du, here.dv);
+                if (!(into.length() > 0.0) || !(normal.length() > 0.0)) continue;
+                nearest = d;
+                side.into = into.normalized();
+                side.outwards = normal.normalized() * (shell.reversed[f] ? -1.0 : 1.0);
+                side.du = here.du;
+                side.dv = here.dv;
+                side.uv = uv;
+            }
+        }
+        if (!(nearest < 1e300)) cannot("nurbs::rounded: a face has no direction at the edge");
+        return side;
+    };
+    const std::size_t fa = users[0], fb = users[1];
+    const Side sideA = sideOf(fa, middle), sideB = sideOf(fb, middle);
+    const double bendA = dot(sideA.into, sideB.outwards), bendB = dot(sideB.into, sideA.outwards);
+    if (std::abs(bendA) < 0.02 || std::abs(bendB) < 0.02 || (bendA < 0.0) != (bendB < 0.0)) {
+        cannot("nurbs::rounded: the faces meet too smoothly at the edge to round it");
+    }
+    const bool sticksOut = bendA < 0.0;
+
+    // The ball rolls inside the material along an edge that sticks out,
+    // outside it along one in a corner.
+    FilletOptions options;
+    options.flipA = sticksOut ? !shell.reversed[fa] : static_cast<bool>(shell.reversed[fa]);
+    options.flipB = sticksOut ? !shell.reversed[fb] : static_cast<bool>(shell.reversed[fb]);
+    // The ball is set down at places along the edge, a quarter of its
+    // radius apart: its centre in the plane across the edge there, and
+    // touching each face about where a ball in a straight corner of that
+    // angle would.
+    std::vector<Vec3> line = edge.points;
+    if ((line.front() - line.back()).length() <= 2.0 * shell.tolerance) line.pop_back();
+    std::vector<std::size_t> places;
+    {
+        double since = 1e300;
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            if (i > 0) since += (line[i] - line[i - 1]).length();
+            if (since < 0.25 * radius) continue;
+            places.push_back(i);
+            since = 0.0;
+        }
+        if (places.size() < 12) {
+            places.clear();
+            for (std::size_t i = 0; i < line.size(); ++i) places.push_back(i);
+        }
+    }
+    std::vector<FilletSeed> seeds;
+    for (std::size_t k = 0; k < places.size(); ++k) {
+        // The direction of the edge from the places before and after: the
+        // points of the edge itself are too close together to tell it well.
+        const std::size_t count = places.size(), i = places[k];
+        FilletSeed seed;
+        seed.in = line[i];
+        seed.across = line[places[(k + 1) % count]] - line[places[(k + count - 1) % count]];
+        if (!(seed.across.length() > 0.0)) continue;
+        const Side onA = sideOf(fa, seed.in), onB = sideOf(fb, seed.in);
+        const double turn = std::acos(std::clamp(dot(onA.outwards, onB.outwards), -1.0, 1.0));
+        const double away = radius * std::tan(0.5 * std::min(turn, 2.8));
+        const auto moved = [&](const Side& side) {
+            // The step in the parameters that goes `away` into the face.
+            const Vec3 want = side.into * away;
+            const double uu = dot(side.du, side.du), uv = dot(side.du, side.dv), vv = dot(side.dv, side.dv);
+            const double det = uu * vv - uv * uv;
+            if (!(det > 1e-12 * uu * vv)) return side.uv;
+            const double ru = dot(side.du, want), rv = dot(side.dv, want);
+            return std::pair<double, double>{side.uv.first + (ru * vv - rv * uv) / det, side.uv.second + (rv * uu - ru * uv) / det};
+        };
+        seed.uvA = moved(onA);
+        seed.uvB = moved(onB);
+        // In a straight corner the centre would be this far from the edge.
+        seed.within = 1.5 * radius / std::cos(0.5 * std::min(turn, 2.8));
+        seeds.push_back(seed);
+    }
+    const Fillet rolled = fillet(shell.faces[fa].surface, shell.faces[fb].surface, radius, seeds, true, options);
+    const Fillet* chosen = &rolled;
+    // Each face loses the strip between the edge and the line where the
+    // ball touches it; the rounding surface runs through the points of
+    // those lines.
+    const double tolerance = shell.tolerance;
+    std::vector<TrimmedSurface> faces;
+    for (std::size_t f = 0; f < shell.faces.size(); ++f) {
+        if (f != fa && f != fb) faces.push_back(shell.faces[f]);
+    }
+    for (const bool first : {true, false}) {
+        const TrimmedSurface& face = shell.faces[first ? fa : fb];
+        const std::vector<TrimmedSurface> pieces =
+            divide(face, cutsAlong(face.surface, first ? chosen->uvA : chosen->uvB, true), 4.0 * tolerance);
+        std::size_t kept = 0;
+        for (const TrimmedSurface& piece : pieces) {
+            bool atEdge = false;
+            for (std::size_t loop = 0; loop <= piece.holes.size() && !atEdge; ++loop) {
+                for (const std::pair<double, double>& uv : loop == 0 ? piece.outer : piece.holes[loop - 1]) {
+                    if (toPolyline(piece.surface.at(uv.first, uv.second), edge.points) <= 8.0 * tolerance) {
+                        atEdge = true;
+                        break;
+                    }
+                }
+            }
+            if (atEdge) continue;
+            faces.push_back(piece);
+            ++kept;
+        }
+        if (kept == 0 || kept == pieces.size()) {
+            cannot("nurbs::rounded: the line where the ball touches a face does not cut the strip along the edge off it (the radius is too large for the face?)");
+        }
+    }
+    faces.push_back(trimmed(chosen->surface));
+    Shell result = sew(std::move(faces), tolerance);
+    if (!result.closed()) cannot("nurbs::rounded: the rounded edge does not fit the faces beside it");
+    return result;
+}
+
+}  // namespace
+
+Shell rounded(const Shell& shell, const std::vector<Vec3>& near, double radius) {
+    if (shell.faces.empty()) bad("nurbs::rounded: the shell is empty");
+    if (!shell.closed()) bad("nurbs::rounded: the shell must be closed");
+    if (!(radius > 0.0)) bad("nurbs::rounded: the radius must be positive");
+    Shell out = shell;
+    for (const Vec3& where : near) out = roundedAt(out, where, radius);
+    return out;
 }
 
 std::vector<Shell> Shell::parts() const {

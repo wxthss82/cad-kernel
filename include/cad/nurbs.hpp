@@ -545,6 +545,15 @@ struct Carved {
 };
 Carved carve(const Shell& a, const Shell& b, const SectionOptions& options = {});
 
+// A closed shell with edges rounded: for each point given, the edge nearest
+// to it is replaced by the surface a ball of the given radius sweeps out
+// rolling along it, touching the two faces that met there. An edge that
+// sticks out loses material, one in a corner gains it. For now only an edge
+// that runs all the way round between the same two faces (the rim of a hole
+// or of a boss, the edge round a window), with room on both faces for the
+// ball; anything else is refused.
+Shell rounded(const Shell& shell, const std::vector<Vec3>& near, double radius);
+
 // ---- assemblies
 
 // A part: a shell under a name, with the colour it is shown in (red, green
@@ -639,6 +648,22 @@ struct Fillet {
 // touching both surfaces: one for every stretch where it can. Empty when it
 // never touches both. The two surfaces themselves are left as they are.
 std::vector<Fillet> fillet(const Surface& a, const Surface& b, double radius, const FilletOptions& options = {});
+
+// The same along a line already known to run near where the ball goes (the
+// edge two faces meet in): at each place the ball is set down with its
+// centre in the plane through `in` across `across` (which points the way
+// the places follow each other), starting from a guess of where it touches
+// each surface. One surface for the whole line, closed
+// if the line is; much quicker than looking for every place the ball fits.
+struct FilletSeed {
+    Vec3 in, across;
+    std::pair<double, double> uvA, uvB;
+    // How far from `in` the centre of the ball may come to rest (elsewhere
+    // it has found some other place where it fits); 0 for eight radii.
+    double within = 0.0;
+};
+Fillet fillet(const Surface& a, const Surface& b, double radius, const std::vector<FilletSeed>& seeds, bool closed,
+              const FilletOptions& options = {});
 
 // STEP (ISO 10303-21) exchange of free-form geometry, application protocol
 // 214: curves and surfaces as B_SPLINE_CURVE_WITH_KNOTS and

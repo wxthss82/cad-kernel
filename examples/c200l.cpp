@@ -537,6 +537,9 @@ int build(const std::string& directory) {
                                             at(r1, 0), at(r1, -0.5), at(r1, -1)};
             rim = nurbs::subtract(rim, nurbs::prism(rounded(outline, 16.0), kY * 150.0));
             if (!rim.closed()) throw std::runtime_error("a pocket left the rim open");
+            // The edge round the mouth of the pocket and the one round its floor, rounded.
+            const Vec3 mouth = at(r1, 0) + kY * (w - 38.0), foot = at(r1, 0);
+            rim = nurbs::rounded(rim, {mouth, foot}, 4.0);
         }
         say("rim", rim);
         const int tyrePart = car.add("tyre", tyre, {0.05, 0.05, 0.05});
@@ -594,7 +597,10 @@ int build(const std::string& directory) {
     TriMesh everything;
     for (int i = 0; i < static_cast<int>(car.instances.size()); ++i) {
         const nurbs::Part& part = car.parts[static_cast<std::size_t>(car.instances[static_cast<std::size_t>(i)].part)];
-        painted.push_back({car.placed(i).tessellate(3, 3), part.colour});
+        // The rounded edges of the rim have a span at every place the ball was
+        // set down: one cell to the span is fine enough there.
+        const int cells = part.name == "rim" ? 1 : 3;
+        painted.push_back({car.placed(i).tessellate(cells, cells), part.colour});
         const TriMesh& mesh = painted.back().mesh;
         const std::uint32_t base = static_cast<std::uint32_t>(everything.vertices.size());
         everything.vertices.insert(everything.vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
