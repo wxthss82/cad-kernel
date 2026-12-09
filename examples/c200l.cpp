@@ -1,0 +1,621 @@
+// A saloon car in the proportions of the Mercedes-Benz C 200 L (long-wheelbase
+// C-Class, W206): 4882 mm long, 1820 mm wide, 1461 mm high, 2954 mm between
+// the axles. The shape is drawn from those published figures and from what
+// such a car looks like; it is not the maker's data.
+//
+// x runs from the nose to the tail, y to the left, z up from the road; mm.
+//
+//   cad_c200l [directory]     writes c200l.step, c200l.stl and three pictures
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "cad/io.hpp"
+#include "cad/nurbs.hpp"
+#include "cad/render.hpp"
+
+using namespace cad;
+using nurbs::Curve;
+using nurbs::Surface;
+
+namespace {
+
+const double kLength = 4882.0, kWidth = 1820.0, kHeight = 1461.0, kWheelbase = 2954.0;
+const double kFrontAxle = 830.0, kRearAxle = kFrontAxle + kWheelbase;
+const double kTyreRadius = 328.0, kTyreWidth = 225.0, kRimRadius = 216.0;  // 225/50 R 17
+const double kTrack = 1590.0;
+
+const Vec3 kY{0, 1, 0};
+
+// A smooth curve through values at stations that never overshoots them
+// (monotone cubic, after Fritsch and Carlson).
+struct Profile {
+    std::vector<double> x, y;
+
+    double operator()(double at) const {
+        const std::size_t n = x.size();
+        if (at <= x.front()) return y.front();
+        if (at >= x.back()) return y.back();
+        std::vector<double> slope(n - 1), tangent(n);
+        for (std::size_t i = 0; i + 1 < n; ++i) slope[i] = (y[i + 1] - y[i]) / (x[i + 1] - x[i]);
+        tangent[0] = slope[0];
+        tangent[n - 1] = slope[n - 2];
+        for (std::size_t i = 1; i + 1 < n; ++i) {
+            if (slope[i - 1] * slope[i] <= 0.0) {
+                tangent[i] = 0.0;
+            } else {
+                const double a = x[i] - x[i - 1], b = x[i + 1] - x[i];
+                tangent[i] = (3.0 * (a + b)) / ((2.0 * b + a) / slope[i - 1] + (b + 2.0 * a) / slope[i]);
+            }
+        }
+        std::size_t i = 0;
+        while (at > x[i + 1]) ++i;
+        const double h = x[i + 1] - x[i], t = (at - x[i]) / h;
+        const double t2 = t * t, t3 = t2 * t;
+        return (2 * t3 - 3 * t2 + 1) * y[i] + (t3 - 2 * t2 + t) * h * tangent[i] + (-2 * t3 + 3 * t2) * y[i + 1] +
+               (t3 - t2) * h * tangent[i + 1];
+    }
+};
+
+// The car seen from the side and from above.
+const Profile kTop{{0, 40, 120, 300, 700, 1100, 1300, 1500, 1800, 2100, 2500, 2900, 3300, 3700, 4000, 4200, 4600, 4800, 4882},
+                   {590, 650, 705, 760, 850, 930, 985, 1120, 1310, 1420, 1461, 1455, 1410, 1270, 1140, 1090, 1060, 1020, 940}};
+const Profile kBottom{{0, 60, 200, 600, 4200, 4650, 4820, 4882}, {360, 270, 200, 170, 180, 240, 330, 420}};
+const Profile kHalfWidth{{0, 60, 200, 500, 1000, 2000, 3500, 4300, 4650, 4820, 4882},
+                         {560, 700, 810, 880, 905, 910, 910, 895, 850, 760, 640}};
+// How square the cross-section is (2 is an ellipse), and how much the
+// cabin leans in above the waist.
+const Profile kSquare{{0, 500, 1500, 3500, 4882}, {2.6, 3.2, 3.6, 3.6, 2.8}};
+const Profile kLean{{1150, 1500, 2100, 3300, 3900, 4250}, {0.0, 0.14, 0.20, 0.20, 0.14, 0.0}};
+
+double waist(double x) { return 960.0 + 40.0 * std::clamp((x - 1300.0) / 2800.0, 0.0, 1.0); }
+
+// Half a cross-section at a station: from the middle of the floor round
+// the side to the middle of the top, as `count` points evenly spaced along it.
+std::vector<Vec3> section(double x, int count) {
+    const double zb = kBottom(x), zt = kTop(x), w = kHalfWidth(x), n = kSquare(x), lean = kLean(x);
+    const double zc = 0.5 * (zb + zt), h = 0.5 * (zt - zb), belt = waist(x);
+    const double cabin = std::clamp((zt - belt) / 150.0, 0.0, 1.0);
+    const double much = cabin * cabin * (3.0 - 2.0 * cabin) * lean;
+    const int fine = 4000;
+    std::vector<Vec3> dense;
+    for (int i = 0; i <= fine; ++i) {
+        const double angle = -0.5 * kPi + kPi * i / fine;
+        const double c = std::max(std::cos(angle), 0.0), s = std::sin(angle);
+        double y = w * std::pow(c, 2.0 / n);
+        const double z = zc + h * (s < 0.0 ? -1.0 : 1.0) * std::pow(std::abs(s), 2.0 / n);
+        if (z > belt && zt > belt) y *= 1.0 - much * std::pow((z - belt) / (zt - belt), 1.3);
+        dense.push_back({x, y, z});
+    }
+    dense.front().y = dense.back().y = 0.0;
+    std::vector<double> along{0.0};
+    for (std::size_t i = 1; i < dense.size(); ++i) along.push_back(along.back() + (dense[i] - dense[i - 1]).length());
+    std::vector<Vec3> out;
+    std::size_t at = 0;
+    for (int k = 0; k < count; ++k) {
+        const double want = along.back() * k / (count - 1);
+        while (at + 2 < dense.size() && along[at + 1] < want) ++at;
+        const double t = (want - along[at]) / (along[at + 1] - along[at]);
+        out.push_back(dense[at] + (dense[at + 1] - dense[at]) * std::clamp(t, 0.0, 1.0));
+    }
+    out.front() = dense.front();
+    out.back() = dense.back();
+    return out;
+}
+
+// Half a cross-section moved inwards by `depth` all round: what the inside
+// of a skin of that thickness looks like.
+std::vector<Vec3> sectionWithin(double x, int count, double depth) {
+    const std::vector<Vec3> outer = section(x, 1200);
+    std::vector<Vec3> dense;
+    for (std::size_t i = 0; i < outer.size(); ++i) {
+        const Vec3 along = outer[std::min(i + 1, outer.size() - 1)] - outer[i > 0 ? i - 1 : 0];
+        Vec3 inwards = Vec3{0, -along.z, along.y}.normalized();
+        if (i == 0) inwards = {0, 0, 1};
+        if (i + 1 == outer.size()) inwards = {0, 0, -1};
+        Vec3 p = outer[i] + inwards * depth;
+        p.y = std::max(p.y, 0.0);
+        dense.push_back(p);
+    }
+    dense.front().y = dense.back().y = 0.0;
+    std::vector<double> along{0.0};
+    for (std::size_t i = 1; i < dense.size(); ++i) along.push_back(along.back() + (dense[i] - dense[i - 1]).length());
+    std::vector<Vec3> out;
+    std::size_t at = 0;
+    for (int k = 0; k < count; ++k) {
+        const double want = along.back() * k / (count - 1);
+        while (at + 2 < dense.size() && along[at + 1] < want) ++at;
+        const double t = (want - along[at]) / (along[at + 1] - along[at]);
+        out.push_back(dense[at] + (dense[at + 1] - dense[at]) * std::clamp(t, 0.0, 1.0));
+    }
+    out.front() = dense.front();
+    out.back() = dense.back();
+    return out;
+}
+
+// How far out the side of the body is at a station and a height.
+double sideAt(double x, double z) {
+    const std::vector<Vec3> points = section(x, 400);
+    double y = 0.0;
+    for (std::size_t i = 0; i + 1 < points.size(); ++i) {
+        if ((points[i].z - z) * (points[i + 1].z - z) <= 0.0) y = std::max(y, 0.5 * (points[i].y + points[i + 1].y));
+    }
+    return y;
+}
+
+// A closed curve along a polygon with its corners rounded.
+Curve rounded(const std::vector<Vec3>& corners, double radius) {
+    const std::size_t n = corners.size();
+    std::vector<Vec3> control{(corners[0] + corners[1]) * 0.5};
+    for (std::size_t k = 1; k <= n; ++k) {
+        const Vec3& before = corners[(k - 1) % n];
+        const Vec3& here = corners[k % n];
+        const Vec3& after = corners[(k + 1) % n];
+        const double r = std::min({radius, 0.4 * (here - before).length(), 0.4 * (after - here).length()});
+        control.push_back(here + (before - here).normalized() * r);
+        control.push_back(here);
+        control.push_back(here + (after - here).normalized() * r);
+    }
+    control.push_back(control.front());
+    return nurbs::uniform(2, control);
+}
+
+nurbs::Shell box(const Vec3& o, const Vec3& d) {
+    const Vec3 c[8] = {o, o + Vec3{d.x, 0, 0}, o + Vec3{0, d.y, 0}, o + Vec3{d.x, d.y, 0},
+                       o + Vec3{0, 0, d.z}, o + Vec3{d.x, 0, d.z}, o + Vec3{0, d.y, d.z}, o + d};
+    const int sides[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 4, 5}, {2, 3, 6, 7}, {0, 2, 4, 6}, {1, 3, 5, 7}};
+    std::vector<nurbs::TrimmedSurface> plates;
+    for (const auto& q : sides) plates.push_back(nurbs::trimmed(nurbs::bilinear(c[q[0]], c[q[1]], c[q[2]], c[q[3]])));
+    return nurbs::sew(plates);
+}
+
+double seconds() {
+    static const auto start = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+void say(const char* what, const nurbs::Shell& shell) {
+    std::printf("[%6.1f s] %-22s %3zu faces, %s", seconds(), what, shell.faces.size(),
+                shell.closed() ? "closed" : "OPEN");
+    if (shell.closed() && !shell.faces.empty()) std::printf(", %.4f m3", shell.volume() * 1e-9);
+    if (!shell.closed()) std::printf(" (%d edges unmatched)", shell.openEdges);
+    std::printf("\n");
+    std::fflush(stdout);
+}
+
+// Where a shell that should be closed is not: the stretches of edge that
+// only one face has.
+void showGaps(const char* what, const nurbs::Shell& shell) {
+    if (shell.faces.empty() || shell.closed()) return;
+    const nurbs::ShellTopology topology = shell.topology();
+    std::vector<int> uses(topology.edges.size(), 0);
+    std::vector<int> face(topology.edges.size(), 0);
+    for (std::size_t f = 0; f < topology.faces.size(); ++f) {
+        for (const nurbs::ShellLoop& loop : topology.faces[f]) {
+            for (const std::pair<int, bool>& use : loop.edges) {
+                ++uses[static_cast<std::size_t>(use.first)];
+                face[static_cast<std::size_t>(use.first)] = static_cast<int>(f);
+            }
+        }
+    }
+    int shown = 0;
+    for (std::size_t e = 0; e < topology.edges.size() && shown < 14; ++e) {
+        if (uses[e] == 2) continue;
+        const nurbs::ShellEdge& edge = topology.edges[e];
+        double length = 0.0;
+        for (std::size_t i = 1; i < edge.points.size(); ++i) length += (edge.points[i] - edge.points[i - 1]).length();
+        const Vec3& a = edge.points.front();
+        const Vec3& b = edge.points.back();
+        std::fprintf(stderr, "   %s: edge used %d times (face %d, %zu points, %.2f long) from (%.1f %.1f %.1f) to (%.1f %.1f %.1f)\n",
+                     what, uses[e], face[e], edge.points.size(), length, a.x, a.y, a.z, b.x, b.y, b.z);
+        ++shown;
+    }
+}
+
+// What a cutter holds of the body, taken out of the body: the piece keeps
+// the body's outer surface, flush with what is left.
+nurbs::Shell carve(nurbs::Shell& body, const nurbs::Shell& cutter, const char* name) {
+    if (!cutter.closed()) throw std::runtime_error(std::string("the cutter for the ") + name + " is not closed");
+    nurbs::Carved carved = nurbs::carve(body, cutter);
+    nurbs::Shell& piece = carved.piece;
+    nurbs::Shell& rest = carved.rest;
+    if (piece.faces.empty() || !piece.closed() || !rest.closed()) {
+        showGaps("piece", piece);
+        showGaps("rest", rest);
+        throw std::runtime_error(std::string("carving the ") + name + " did not give two closed solids: the piece has " +
+                                 std::to_string(piece.faces.size()) + " faces and " + std::to_string(piece.openEdges) +
+                                 " unmatched edges, the rest " + std::to_string(rest.faces.size()) + " faces and " +
+                                 std::to_string(rest.openEdges));
+    }
+    body = std::move(rest);
+    say(name, piece);
+    return piece;
+}
+
+// ---- pictures
+
+struct Painted {
+    TriMesh mesh;
+    Vec3 colour;
+};
+
+// The meshes seen from a direction (degrees round from the nose towards
+// the left side, and up), without perspective.
+Image picture(const std::vector<Painted>& parts, double azimuth, double elevation, int width, int height) {
+    const double a = azimuth * kPi / 180.0, e = elevation * kPi / 180.0;
+    const Vec3 toEye{-std::cos(e) * std::cos(a), std::cos(e) * std::sin(a), std::sin(e)};
+    const Vec3 right = cross(Vec3{0, 0, 1}, toEye).normalized();
+    const Vec3 up = cross(toEye, right);
+    const Vec3 light = (toEye + up * 0.7 + right * 0.4).normalized();
+    double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
+    for (const Painted& part : parts) {
+        for (const Vec3& p : part.mesh.vertices) {
+            x0 = std::min(x0, dot(p, right));
+            x1 = std::max(x1, dot(p, right));
+            y0 = std::min(y0, dot(p, up));
+            y1 = std::max(y1, dot(p, up));
+        }
+    }
+    const int fine = 2;  // samples per pixel each way
+    const int W = width * fine, H = height * fine;
+    const double scale = 0.92 * std::min(W / (x1 - x0), H / (y1 - y0));
+    const double cx = 0.5 * (x0 + x1), cy = 0.5 * (y0 + y1);
+    std::vector<double> depth(static_cast<std::size_t>(W) * H, -1e300);
+    std::vector<Vec3> shade(static_cast<std::size_t>(W) * H, Vec3{1, 1, 1});
+    std::vector<int> owner(static_cast<std::size_t>(W) * H, -1);  // which part is seen
+    for (int row = 0; row < H; ++row) {  // a pale ground, darker towards the bottom
+        const double t = static_cast<double>(row) / H;
+        for (int col = 0; col < W; ++col) shade[static_cast<std::size_t>(row) * W + col] = Vec3{0.93, 0.94, 0.96} * (1.0 - 0.12 * t);
+    }
+    for (std::size_t which = 0; which < parts.size(); ++which) {
+        const Painted& part = parts[which];
+        for (const auto& t : part.mesh.triangles) {
+            const Vec3& A = part.mesh.vertices[t[0]];
+            const Vec3& B = part.mesh.vertices[t[1]];
+            const Vec3& C = part.mesh.vertices[t[2]];
+            const Vec3 normal = cross(B - A, C - A).normalized();
+            const double facing = dot(normal, toEye);
+            const double lit = 0.30 + 0.62 * std::abs(dot(normal, light)) +
+                               0.25 * std::pow(std::max(dot(normal, (light + toEye).normalized()), 0.0), 40.0);
+            const Vec3 colour = part.colour * std::min(lit, 1.6) * (facing < 0.0 ? 0.55 : 1.0);
+            double px[3], py[3], pz[3];
+            const Vec3* corner[3] = {&A, &B, &C};
+            for (int k = 0; k < 3; ++k) {
+                px[k] = 0.5 * W + (dot(*corner[k], right) - cx) * scale;
+                py[k] = 0.5 * H - (dot(*corner[k], up) - cy) * scale;
+                pz[k] = dot(*corner[k], toEye);
+            }
+            const double area = (px[1] - px[0]) * (py[2] - py[0]) - (px[2] - px[0]) * (py[1] - py[0]);
+            if (std::abs(area) < 1e-12) continue;
+            const int c0 = std::max(0, static_cast<int>(std::floor(std::min({px[0], px[1], px[2]}))));
+            const int c1 = std::min(W - 1, static_cast<int>(std::ceil(std::max({px[0], px[1], px[2]}))));
+            const int r0 = std::max(0, static_cast<int>(std::floor(std::min({py[0], py[1], py[2]}))));
+            const int r1 = std::min(H - 1, static_cast<int>(std::ceil(std::max({py[0], py[1], py[2]}))));
+            for (int row = r0; row <= r1; ++row) {
+                for (int col = c0; col <= c1; ++col) {
+                    const double x = col + 0.5, y = row + 0.5;
+                    const double w0 = ((px[1] - x) * (py[2] - y) - (px[2] - x) * (py[1] - y)) / area;
+                    const double w1 = ((px[2] - x) * (py[0] - y) - (px[0] - x) * (py[2] - y)) / area;
+                    const double w2 = 1.0 - w0 - w1;
+                    if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0) continue;
+                    const double z = w0 * pz[0] + w1 * pz[1] + w2 * pz[2];
+                    const std::size_t at = static_cast<std::size_t>(row) * W + col;
+                    if (z > depth[at]) {
+                        depth[at] = z;
+                        shade[at] = colour;
+                        owner[at] = static_cast<int>(which);
+                    }
+                }
+            }
+        }
+    }
+    // A dark line where one part ends and the next begins (the gaps between
+    // panels) and where a part steps back sharply (the pockets of a rim
+    // seen head on).
+    const double step = 30.0;  // mm between neighbouring samples
+    std::vector<char> seam(owner.size(), 0);
+    for (int row = 0; row + 1 < H; ++row) {
+        for (int col = 0; col + 1 < W; ++col) {
+            const std::size_t at = static_cast<std::size_t>(row) * W + col;
+            for (const std::size_t next : {at + 1, at + static_cast<std::size_t>(W)}) {
+                if (owner[at] < 0 || owner[next] < 0) continue;
+                if (owner[at] != owner[next] || std::abs(depth[at] - depth[next]) > step) seam[at] = seam[next] = 1;
+            }
+        }
+    }
+    for (std::size_t at = 0; at < seam.size(); ++at) {
+        if (seam[at]) shade[at] = shade[at] * 0.35;
+    }
+    Image image;
+    image.width = width;
+    image.height = height;
+    image.rgb.resize(static_cast<std::size_t>(width) * height * 3);
+    for (int row = 0; row < height; ++row) {
+        for (int col = 0; col < width; ++col) {
+            Vec3 sum;
+            for (int dy = 0; dy < fine; ++dy) {
+                for (int dx = 0; dx < fine; ++dx) sum = sum + shade[static_cast<std::size_t>(row * fine + dy) * W + col * fine + dx];
+            }
+            sum = sum / static_cast<double>(fine * fine);
+            const double channel[3] = {sum.x, sum.y, sum.z};
+            for (int k = 0; k < 3; ++k) {
+                image.rgb[(static_cast<std::size_t>(row) * width + col) * 3 + k] =
+                    static_cast<std::uint8_t>(std::lround(255.0 * std::pow(std::clamp(channel[k], 0.0, 1.0), 1.0 / 2.2)));
+            }
+        }
+    }
+    return image;
+}
+
+int build(const std::string& directory) {
+    // ---- the body: a skin through cross-sections, closed at the ends, and its mirror image
+    const std::vector<double> stations{0,    40,   120,  250,  450,  700,  950,  1150, 1300, 1450, 1650, 1850, 2050, 2300,
+                                       2600, 2900, 3200, 3450, 3700, 3900, 4100, 4300, 4500, 4650, 4780, 4850, kLength};
+    // A solid from half cross-sections: a skin through them, flat ends, and the mirror image.
+    const auto solidThrough = [](const std::vector<std::vector<Vec3>>& grid) {
+        const Surface skin = nurbs::interpolate(grid, 3, 3);
+        const auto endOutline = [&](double u) {
+            std::vector<Vec3> outline;
+            const int n = 480;
+            for (int i = 0; i <= n; ++i) outline.push_back(skin.at(u, skin.firstV() + (skin.lastV() - skin.firstV()) * i / n));
+            return outline;
+        };
+        return nurbs::symmetric(nurbs::sew({nurbs::trimmed(skin), nurbs::flat(endOutline(skin.firstU())),
+                                            nurbs::flat(endOutline(skin.lastU()))}),
+                                kY);
+    };
+    std::vector<std::vector<Vec3>> grid;
+    for (const double x : stations) grid.push_back(section(x, 41));
+    nurbs::Shell body = solidThrough(grid);
+    say("body", body);
+    if (!body.closed()) throw std::runtime_error("the body did not close");
+    const nurbs::Shell whole = body;  // before anything is cut out of it
+
+    // ---- wheel arches: round cutters from inside the body out through its side
+    const double archRadius = 385.0, archInner = 555.0;
+    for (const double axle : {kFrontAxle, kRearAxle}) {
+        // Turned about its own axis so that its seam meets nothing head on.
+        const nurbs::Shell left = nurbs::prism(nurbs::circle({axle, archInner, kTyreRadius}, kY, archRadius), kY * 520.0)
+                                      .rotated({axle, 0, kTyreRadius}, kY, 0.37);
+        body = nurbs::subtract(body, left);
+        body = nurbs::subtract(body, left.mirrored(kY));
+    }
+    say("with wheel arches", body);
+    if (!body.closed()) throw std::runtime_error("the wheel arches left the body open");
+    const double beforeCarving = body.volume();
+
+    // ---- glass, lamps and grille: carved out of the body, flush with it
+    const Vec3 dark{0.06, 0.08, 0.10};
+    nurbs::Assembly car;
+    car.name = "C 200 L";
+    const auto addPiece = [&](const char* name, const nurbs::Shell& piece, const Vec3& colour) {
+        car.place(car.add(name, piece, colour));
+    };
+    double taken = 0.0;  // the volume carved out of the body
+    const auto take = [&](const nurbs::Shell& cutter, const char* name) {
+        nurbs::Shell piece = carve(body, cutter, name);
+        taken += piece.volume();
+        return piece;
+    };
+    // Glass: what a window opening holds of the body is a block; the pane
+    // is the outer few millimetres of it, the part outside a second body
+    // drawn that much further in.
+    const double glassThickness = 8.0;
+    std::vector<std::vector<Vec3>> gridWithin;
+    for (const double x : stations) {
+        if (x >= 700.0 && x <= 4500.0) gridWithin.push_back(sectionWithin(x, 41, glassThickness));
+    }
+    const nurbs::Shell within = solidThrough(gridWithin);
+    say("body within the glass", within);
+    if (!within.closed()) throw std::runtime_error("the body within the glass did not close");
+    const auto addGlass = [&](const char* name, const nurbs::Shell& block) {
+        const nurbs::Shell pane = nurbs::subtract(block, within);
+        say((std::string(name) + ", pane").c_str(), pane);
+        if (pane.faces.empty() || !pane.closed()) throw std::runtime_error(std::string("no pane for the ") + name);
+        addPiece(name, pane, dark);
+    };
+    // Side windows: two openings right through the cabin, from the side,
+    // with the pillar between the doors left standing. The sill and the
+    // top of the rear one are not quite in line with those of the front
+    // one: walls of two cutters must not lie in one plane.
+    {
+        const std::vector<Vec3> front{{1480, -1000, 1005}, {2290, -1000, 1017.3}, {2290, -1000, 1345.3}, {2080, -1000, 1330}};
+        addGlass("front side windows", take(nurbs::prism(rounded(front, 55.0), kY * 2000.0), "front side windows"));
+        const std::vector<Vec3> rear{{2380, -1000, 1023.0}, {3790, -1000, 1040},  {3500, -1000, 1295},
+                                     {3100, -1000, 1345},   {2600, -1000, 1368}, {2380, -1000, 1347.0}};
+        addGlass("rear side windows", take(nurbs::prism(rounded(rear, 55.0), kY * 2000.0), "rear side windows"));
+    }
+    // Windscreen and rear window: openings from the front and from the back.
+    // Each outline begins on its side, not in the middle: where it begins
+    // is the seam of the cutter's wall, and the two halves of the body
+    // meet in the middle.
+    {
+        // Its lower edge is kept clear below the floor of the side opening
+        // (1005 to 1040): an edge of a cutter must not lie in a face of the body.
+        const std::vector<Vec3> front{{1050, 640, 992}, {1050, 545, 1500}, {1050, -545, 1500}, {1050, -640, 992}};
+        addGlass("windscreen", take(nurbs::prism(rounded(front, 60.0), Vec3{915, 0, 0}), "windscreen"));
+        const std::vector<Vec3> rear{{3475, 600, 1118}, {3475, 520, 1500}, {3475, -520, 1500}, {3475, -600, 1118}};
+        addGlass("rear window", take(nurbs::prism(rounded(rear, 60.0), Vec3{1000, 0, 0}), "rear window"));
+    }
+    // Doors: the side of the body between the arches, from the sill up
+    // into the window opening, taken off as one slab and then parted into
+    // front and rear door, so that the two meet without a gap.
+    {
+        const Vec3 paint{0.78, 0.80, 0.83};
+        const std::vector<Vec3> outline{{1330, 700, 240}, {3300, 700, 240}, {3300, 700, 620},
+                                        {3560, 700, 800}, {3640, 700, 1075}, {1330, 700, 1075}};
+        const nurbs::Shell slab = nurbs::prism(rounded(outline, 40.0), kY * 400.0);
+        const nurbs::Shell parting = box({2330, 600, 100}, {1700, 600, 1100});
+        nurbs::Shell left = take(slab, "doors left");
+        addPiece("rear door left", carve(left, parting, "rear door left"), paint);
+        addPiece("front door left", left, paint);
+        nurbs::Shell right = take(slab.mirrored(kY), "doors right");
+        addPiece("rear door right", carve(right, parting.mirrored(kY), "rear door right"), paint);
+        addPiece("front door right", right, paint);
+    }
+    // Bonnet and boot lid: cut from above, down to a level clear above
+    // the wheel arches. Each outline begins on a side, away from the middle.
+    {
+        const Vec3 paint{0.78, 0.80, 0.83};
+        const std::vector<Vec3> bonnet{{380, 560, 1300}, {1250, 720, 1300}, {1250, -720, 1300}, {380, -560, 1300}};
+        addPiece("bonnet", take(nurbs::prism(rounded(bonnet, 70.0), Vec3{0, 0, -565}), "bonnet"), paint);
+        const std::vector<Vec3> lid{{4150, 600, 1300}, {4690, 600, 1300}, {4690, -600, 1300}, {4150, -600, 1300}};
+        addPiece("boot lid", take(nurbs::prism(rounded(lid, 60.0), Vec3{0, 0, -370}), "boot lid"), paint);
+    }
+    // Lamps and grille.
+    {
+        const nurbs::Shell head = box({-60, 425, 612}, {395, 600, 148});
+        addPiece("headlamp left", take(head, "headlamp left"), {0.92, 0.93, 0.90});
+        addPiece("headlamp right", take(head.mirrored(kY), "headlamp right"), {0.92, 0.93, 0.90});
+        const nurbs::Shell tail = box({4705, 372, 852}, {260, 600, 143});
+        addPiece("tail lamp left", take(tail, "tail lamp left"), {0.62, 0.04, 0.05});
+        addPiece("tail lamp right", take(tail.mirrored(kY), "tail lamp right"), {0.62, 0.04, 0.05});
+        addPiece("grille", take(box({-60, -335, 402}, {185, 670, 163}), "grille"), {0.10, 0.10, 0.11});
+    }
+    // Bumpers: the lower front and rear of the body, each back to the
+    // middle of its wheel arch. Cut last, so that the grille keeps its
+    // lower part.
+    {
+        const Vec3 paint{0.78, 0.80, 0.83};
+        addPiece("front bumper", take(box({-100, -1000, 100}, {740, 2000, 428}), "front bumper"), paint);
+        addPiece("rear bumper", take(box({4000, -1000, 100}, {1000, 2000, 590}), "rear bumper"), paint);
+    }
+    say("body, all cut", body);
+    const double afterCarving = body.volume();
+    // The cabin: the space between the wheel arches, inside a body drawn
+    // 45 mm further in, taken out of the body. It opens into the window
+    // and door openings.
+    {
+        std::vector<std::vector<Vec3>> gridCabin;
+        for (const double x : {1360.0, 1450.0, 1650.0, 1850.0, 2050.0, 2300.0, 2600.0, 2900.0, 3200.0, 3340.0}) {
+            gridCabin.push_back(sectionWithin(x, 41, 45.0));
+        }
+        const nurbs::Shell cabin = solidThrough(gridCabin);
+        say("cabin", cabin);
+        if (!cabin.closed()) throw std::runtime_error("the cabin did not close");
+        body = nurbs::subtract(body, cabin);
+        say("body with its cabin", body);
+        if (!body.closed()) throw std::runtime_error("the cabin left the body open");
+    }
+    const int bodyPart = car.add("body", body, {0.78, 0.80, 0.83});
+    car.instances.insert(car.instances.begin(), nurbs::Instance{"body", bodyPart, Mat4::identity()});
+
+    // ---- wheels: a turned shape, cut into tyre and rim; made once, set down four times
+    {
+        const double R = kTyreRadius, w = 0.5 * kTyreWidth, c = 38.0;
+        const Curve profile = nurbs::uniform(2, {{0, -w, 0}, {0.5 * R, -w, 0}, {R - c, -w, 0}, {R, -w, 0}, {R, -w + c, 0},
+                                                 {R, w - c, 0}, {R, w, 0}, {R - c, w, 0}, {0.5 * R, w, 0}, {0, w, 0}});
+        const nurbs::Shell wheel = nurbs::sew({nurbs::trimmed(nurbs::revolve(profile, {0, 0, 0}, kY))});
+        say("wheel blank", wheel);
+        const nurbs::Shell bore =
+            nurbs::prism(nurbs::circle({0, -200, 0}, kY, kRimRadius), kY * 400.0).rotated({0, 0, 0}, kY, 0.41);
+        const nurbs::Shell tyre = nurbs::subtract(wheel, bore);
+        nurbs::Shell rim = nurbs::common(wheel, bore);
+        say("tyre", tyre);
+        say("rim blank", rim);
+        if (!tyre.closed() || !rim.closed()) throw std::runtime_error("the wheel did not come apart into tyre and rim");
+        // Five pockets in the outer side of the rim leave five spokes and a
+        // hub. They are set so that the seam of the turned face (towards
+        // +x) runs along a spoke.
+        const int spokes = 5;
+        for (int k = 0; k < spokes; ++k) {
+            const double middle = (0.5 + k) * 2.0 * kPi / spokes, half = 0.62 * kPi / spokes;
+            const auto at = [&](double r, double t) {
+                return Vec3{r * std::cos(middle + t * half), 38.0, r * std::sin(middle + t * half)};
+            };
+            const double r0 = 74.0, r1 = 192.0;
+            const std::vector<Vec3> outline{at(r0, -1), at(r0, 0), at(r0, 1), at(r1, 1), at(r1, 0.5),
+                                            at(r1, 0), at(r1, -0.5), at(r1, -1)};
+            rim = nurbs::subtract(rim, nurbs::prism(rounded(outline, 16.0), kY * 150.0));
+            if (!rim.closed()) throw std::runtime_error("a pocket left the rim open");
+        }
+        say("rim", rim);
+        const int tyrePart = car.add("tyre", tyre, {0.05, 0.05, 0.05});
+        const int rimPart = car.add("rim", rim, {0.80, 0.81, 0.83});
+        const char* names[4] = {"front left", "rear left", "front right", "rear right"};
+        for (int k = 0; k < 4; ++k) {
+            Mat4 place = Mat4::translation({k % 2 ? kRearAxle : kFrontAxle, 0.5 * kTrack, kTyreRadius});
+            if (k >= 2) place = Mat4::reflection(kY) * place;
+            car.place(tyrePart, place, std::string("tyre ") + names[k]);
+            car.place(rimPart, place, std::string("rim ") + names[k]);
+        }
+    }
+    // ---- door mirrors: a flattened ball that reaches from inside the door out past the side
+    // of the car, trimmed where it meets the body
+    {
+        const double x = 1480.0, z = 1030.0, y = sideAt(x, z);
+        const nurbs::Shell ball = nurbs::sew({nurbs::trimmed(nurbs::sphere({0, 0, 0}, 1.0))})
+                                      .transformed(Mat4::translation({x, y + 140.0, z}) * Mat4::rotation({0, 0, 1}, 0.25) *
+                                                   Mat4::rotation({1, 0, 0}, 0.30) * Mat4::scaling({64, 182, 74}));
+        const nurbs::Shell mirror = nurbs::subtract(ball, whole);
+        say("door mirror", mirror);
+        if (!mirror.closed()) throw std::runtime_error("the door mirror did not close");
+        const int part = car.add("door mirror", mirror, {0.78, 0.80, 0.83});
+        car.place(part, Mat4::identity(), "door mirror left");
+        car.place(part, Mat4::reflection(kY), "door mirror right");
+    }
+
+    // ---- what came out
+    const std::pair<Vec3, Vec3> all = car.bounds();
+    const std::pair<Vec3, Vec3> shellBox = whole.bounds();
+    std::printf("\nparts %zu, instances %zu\n", car.parts.size(), car.instances.size());
+    std::printf("length %.1f (wanted %.0f), height %.1f (wanted %.0f)\n", all.second.x - all.first.x, kLength,
+                all.second.z - all.first.z, kHeight);
+    std::printf("width of the body %.1f (wanted %.0f), with door mirrors %.1f\n", shellBox.second.y - shellBox.first.y, kWidth,
+                all.second.y - all.first.y);
+    std::printf("wheelbase %.0f, track %.0f, tyres %.0f across\n", kWheelbase, kTrack, 2.0 * kTyreRadius);
+    double total = 0.0;
+    for (std::size_t k = 0; k < car.instances.size(); ++k) {
+        const nurbs::Instance& instance = car.instances[k];
+        const nurbs::Shell& shell = car.parts[static_cast<std::size_t>(instance.part)].shell;
+        const double volume = shell.volume();
+        total += volume;
+        std::printf("   %-20s %3zu faces  %9.4f m3\n", instance.name.c_str(), shell.faces.size(), volume * 1e-9);
+    }
+    // The blocks carved out of the body and what is left of it make up the body again.
+    std::printf("body with what was carved out of it %.5f m3, before carving %.5f m3 (off by %.1e)\n",
+                (afterCarving + taken) * 1e-9, beforeCarving * 1e-9,
+                std::abs(afterCarving + taken - beforeCarving) / beforeCarving);
+    const Vec3 centre = car.centroid();
+    std::printf("everything %.4f m3; centre of the volumes at (%.0f, %.0f, %.0f)\n", total * 1e-9, centre.x, centre.y, centre.z);
+
+    // ---- files
+    nurbs::writeStep(car, directory + "/c200l.step");
+    std::vector<Painted> painted;
+    TriMesh everything;
+    for (int i = 0; i < static_cast<int>(car.instances.size()); ++i) {
+        const nurbs::Part& part = car.parts[static_cast<std::size_t>(car.instances[static_cast<std::size_t>(i)].part)];
+        painted.push_back({car.placed(i).tessellate(3, 3), part.colour});
+        const TriMesh& mesh = painted.back().mesh;
+        const std::uint32_t base = static_cast<std::uint32_t>(everything.vertices.size());
+        everything.vertices.insert(everything.vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
+        for (const auto& t : mesh.triangles) everything.triangles.push_back({t[0] + base, t[1] + base, t[2] + base});
+    }
+    writeStlBinary(everything, directory + "/c200l.stl");
+    writePng(picture(painted, 90.0, 0.0, 1600, 620), directory + "/c200l_side.png");
+    writePng(picture(painted, 38.0, 18.0, 1600, 900), directory + "/c200l_front.png");
+    writePng(picture(painted, 142.0, 22.0, 1600, 900), directory + "/c200l_rear.png");
+    std::printf("[%6.1f s] wrote %s/c200l.step, c200l.stl (%zu triangles), c200l_side.png, c200l_front.png, c200l_rear.png\n",
+                seconds(), directory.c_str(), everything.triangles.size());
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        return build(argc > 1 ? argv[1] : "out");
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "c200l: %s\n", error.what());
+        return 1;
+    }
+}

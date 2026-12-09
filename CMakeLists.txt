@@ -27,7 +27,8 @@ add_library(cad
   src/script.cpp
   src/io.cpp
   src/brep.cpp
-  src/brep_boolean.cpp src/brep_blend.cpp src/brep_reshape.cpp src/brep_sweep.cpp src/brep_spline.cpp src/nurbs.cpp
+  src/brep_boolean.cpp src/brep_blend.cpp src/brep_reshape.cpp src/brep_sweep.cpp src/brep_spline.cpp src/nurbs.cpp src/nurbs_trim.cpp src/nurbs_network.cpp src/nurbs_offset.cpp src/nurbs_blend.cpp
+    src/nurbs_assembly.cpp
   src/step.cpp
 )
 add_library(cad::cad ALIAS cad)
@@ -83,6 +84,8 @@ endif()
 if(CAD_BUILD_EXAMPLES)
   add_executable(cad_demo examples/demo.cpp)
   target_link_libraries(cad_demo PRIVATE cad::cad)
+  add_executable(cad_c200l examples/c200l.cpp)
+  target_link_libraries(cad_c200l PRIVATE cad::cad)
 endif()
 
 if(CAD_BUILD_TESTS)

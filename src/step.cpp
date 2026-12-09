@@ -213,8 +213,22 @@ public:
                        reals(&s.weights[static_cast<std::size_t>(i * s.countV)],
                              static_cast<std::size_t>(s.countV));
         }
+        // Closed one way when the first and the last line of control points
+        // are the same, weights and all.
+        double size = 0.0;
+        for (const Vec3& p : s.points) size = std::max(size, (p - s.points.front()).length());
+        bool closedU = true, closedV = true;
+        for (int j = 0; j < s.countV; ++j) {
+            closedU = closedU && (s.point(0, j) - s.point(s.countU - 1, j)).length() <= 1e-9 * size &&
+                      std::abs(s.weight(0, j) - s.weight(s.countU - 1, j)) <= 1e-12;
+        }
+        for (int i = 0; i < s.countU; ++i) {
+            closedV = closedV && (s.point(i, 0) - s.point(i, s.countV - 1)).length() <= 1e-9 * size &&
+                      std::abs(s.weight(i, 0) - s.weight(i, s.countV - 1)) <= 1e-12;
+        }
         const std::string shape = std::to_string(s.degreeU) + "," + std::to_string(s.degreeV) + "," +
-                                  net + "),.UNSPECIFIED.,.F.,.F.,.F.";
+                                  net + "),.UNSPECIFIED.," + (closedU ? ".T." : ".F.") + "," +
+                                  (closedV ? ".T." : ".F.") + ",.F.";
         // Multiplicities of both directions come before the knots of both.
         const std::string ku = knotLists(s.knotsU);
         const std::string kv = knotLists(s.knotsV);
@@ -856,6 +870,19 @@ nurbs::Surface splineSurface(const std::map<int, Record>& records, int id) {
     return SplineReader(records).surfaceAt(id);
 }
 
+// The header and the end of a file round its data.
+std::string fileAround(const std::string& title, const char* stamp, const char* description,
+                       const std::string& data) {
+    std::string out = "ISO-10303-21;\nHEADER;\n";
+    out += std::string("FILE_DESCRIPTION(('") + description + "'),'2;1');\n";
+    out += "FILE_NAME(" + title + ",'" + stamp + "',(''),(''),'cad kernel','cad kernel','');\n";
+    out += "FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\n";
+    out += "ENDSEC;\nDATA;\n";
+    out += data;
+    out += "ENDSEC;\nEND-ISO-10303-21;\n";
+    return out;
+}
+
 // A whole file: header, product structure and units around the items that
 // `fill` writes, gathered in a representation of the given type.
 std::string document(const std::string& name, const char* description, const char* kind,
@@ -898,14 +925,7 @@ std::string document(const std::string& name, const char* description, const cha
         w.add(std::string(kind) + "(''," + refList(items) + "," + ref(context) + ")");
     w.add("SHAPE_DEFINITION_REPRESENTATION(" + ref(shape) + "," + ref(representation) + ")");
 
-    std::string out = "ISO-10303-21;\nHEADER;\n";
-    out += std::string("FILE_DESCRIPTION(('") + description + "'),'2;1');\n";
-    out += "FILE_NAME(" + title + ",'" + stamp + "',(''),(''),'cad kernel','cad kernel','');\n";
-    out += "FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\n";
-    out += "ENDSEC;\nDATA;\n";
-    out += w.text();
-    out += "ENDSEC;\nEND-ISO-10303-21;\n";
-    return out;
+    return fileAround(title, stamp, description, w.text());
 }
 
 }  // namespace
@@ -973,6 +993,250 @@ std::string stepText(const Geometry& geometry) {
                               return std::vector<int>{
                                   w.add("GEOMETRIC_SET(''," + brep::refList(elements) + ")")};
                           });
+}
+
+namespace {
+
+// A shell as items of a representation: a solid for each separate body
+// when it is closed, a surface model when it is open.
+std::vector<int> itemsOf(brep::Writer& w, const Shell& shell) {
+    if (shell.faces.empty()) throw std::invalid_argument("nurbs::stepText: the shell is empty");
+    const bool closed = shell.closed();
+    // The faces of one part that hangs together, as STEP faces.
+    const auto facesOf = [](brep::Writer& w, const Shell& part) {
+        const ShellTopology topology = part.topology();
+        std::vector<int> vertices;
+        for (const Vec3& v : topology.vertices) {
+            vertices.push_back(w.add("VERTEX_POINT(''," + brep::ref(w.point(v)) + ")"));
+        }
+        std::vector<int> edges;
+        for (const ShellEdge& edge : topology.edges) {
+            const int degree = std::min(3, static_cast<int>(edge.points.size()) - 1);
+            const int curve = w.curve(interpolate(edge.points, degree));
+            edges.push_back(w.add("EDGE_CURVE(''," + brep::ref(vertices[static_cast<std::size_t>(edge.start)]) +
+                                  "," + brep::ref(vertices[static_cast<std::size_t>(edge.end)]) + "," +
+                                  brep::ref(curve) + ",.T.)"));
+        }
+        std::vector<int> faces;
+        for (std::size_t f = 0; f < part.faces.size(); ++f) {
+            // The loops are listed the way the surface's own normal sees
+            // them; a face turned over sees them the other way round.
+            const char* sense = part.reversed[f] ? ",.F.)" : ",.T.)";
+            std::vector<int> bounds;
+            for (const ShellLoop& loop : topology.faces[f]) {
+                if (loop.edges.empty()) continue;
+                std::vector<int> oriented;
+                for (const std::pair<int, bool>& use : loop.edges) {
+                    oriented.push_back(w.add("ORIENTED_EDGE('',*,*," +
+                                             brep::ref(edges[static_cast<std::size_t>(use.first)]) +
+                                             (use.second ? ",.T.)" : ",.F.)")));
+                }
+                const int ring = w.add("EDGE_LOOP(''," + brep::refList(oriented) + ")");
+                bounds.push_back(w.add(std::string(bounds.empty() ? "FACE_OUTER_BOUND" : "FACE_BOUND") +
+                                       "(''," + brep::ref(ring) + sense));
+            }
+            faces.push_back(w.add("ADVANCED_FACE(''," + brep::refList(bounds) + "," +
+                                  brep::ref(w.surface(part.faces[f].surface)) + sense));
+        }
+        return faces;
+    };
+    std::vector<int> items;
+    {
+        if (!closed) {
+            const int skin = w.add("OPEN_SHELL(''," + brep::refList(facesOf(w, shell)) + ")");
+            items.push_back(w.add("SHELL_BASED_SURFACE_MODEL('',(" + brep::ref(skin) + "))"));
+            return items;
+        }
+        // Bodies, and the cavities of each: a cavity belongs to the
+        // smallest body around it.
+        std::vector<Shell> bodies, cavities;
+        for (Shell& part : shell.parts()) (part.volume() > 0.0 ? bodies : cavities).push_back(std::move(part));
+        if (bodies.empty()) throw std::invalid_argument("nurbs::stepText: the shell encloses nothing");
+        std::vector<double> volumes;
+        for (const Shell& body : bodies) volumes.push_back(body.volume());
+        std::vector<std::vector<int>> voids(bodies.size());
+        for (const Shell& cavity : cavities) {
+            const TrimmedSurface& face = cavity.faces.front();
+            const Vec3 on = face.surface.at(face.outer.front().first, face.outer.front().second);
+            std::size_t owner = bodies.size();
+            for (std::size_t k = 0; k < bodies.size(); ++k) {
+                if (bodies[k].contains(on) && (owner == bodies.size() || volumes[k] < volumes[owner])) owner = k;
+            }
+            if (owner == bodies.size()) throw std::invalid_argument("nurbs::stepText: a cavity lies in no body");
+            // Written facing out of its own hollow, then marked as turned.
+            Shell hollow = cavity;
+            for (char& flag : hollow.reversed) flag = static_cast<char>(!flag);
+            const int skin = w.add("CLOSED_SHELL(''," + brep::refList(facesOf(w, hollow)) + ")");
+            voids[owner].push_back(w.add("ORIENTED_CLOSED_SHELL('',*," + brep::ref(skin) + ",.F.)"));
+        }
+        for (std::size_t k = 0; k < bodies.size(); ++k) {
+            const int skin = w.add("CLOSED_SHELL(''," + brep::refList(facesOf(w, bodies[k])) + ")");
+            items.push_back(voids[k].empty()
+                                ? w.add("MANIFOLD_SOLID_BREP(''," + brep::ref(skin) + ")")
+                                : w.add("BREP_WITH_VOIDS(''," + brep::ref(skin) + "," + brep::refList(voids[k]) + ")"));
+        }
+    }
+    return items;
+}
+
+}  // namespace
+
+std::string stepText(const Shell& shell) {
+    const bool closed = shell.closed();
+    return brep::document("shell", closed ? "B-Rep solid model" : "B-Rep surface model",
+                          closed ? "ADVANCED_BREP_SHAPE_REPRESENTATION"
+                                 : "MANIFOLD_SURFACE_SHAPE_REPRESENTATION",
+                          [&](brep::Writer& w) {
+        std::vector<int> items = {w.axis2(brep::Frame{})};
+        for (const int item : itemsOf(w, shell)) items.push_back(item);
+        return items;
+    });
+}
+
+std::string stepText(const Assembly& assembly) {
+    if (assembly.instances.empty()) throw std::invalid_argument("nurbs::stepText: nothing is placed in the assembly");
+    // What is written as a product: every part that is placed as it is, and
+    // every instance that a placement cannot say (mirrored, scaled, sheared).
+    struct Written {
+        std::string name;
+        Shell shell;
+        Vec3 colour;
+        int definition = 0, representation = 0, origin = 0;
+    };
+    struct Occurrence {
+        std::string name;
+        std::size_t product;
+        brep::Frame frame;
+    };
+    std::vector<Written> products;
+    std::vector<Occurrence> occurrences;
+    std::vector<int> productOfPart(assembly.parts.size(), -1);
+    for (const Instance& instance : assembly.instances) {
+        if (instance.part < 0 || instance.part >= static_cast<int>(assembly.parts.size())) {
+            throw std::invalid_argument("nurbs::stepText: instance '" + instance.name + "' names no part");
+        }
+        const Part& part = assembly.parts[static_cast<std::size_t>(instance.part)];
+        const Mat4& m = instance.placement;
+        const Vec3 x = m.transformVector({1, 0, 0}), y = m.transformVector({0, 1, 0}), z = m.transformVector({0, 0, 1});
+        const bool rigid = std::abs(x.length() - 1.0) < 1e-9 && std::abs(y.length() - 1.0) < 1e-9 &&
+                           std::abs(z.length() - 1.0) < 1e-9 && std::abs(dot(x, y)) < 1e-9 &&
+                           std::abs(dot(y, z)) < 1e-9 && std::abs(dot(z, x)) < 1e-9 && m.linearDeterminant() > 0.0;
+        if (!rigid) {
+            products.push_back({instance.name, part.shell.transformed(m), part.colour});
+            occurrences.push_back({instance.name, products.size() - 1, brep::Frame{}});
+            continue;
+        }
+        int& known = productOfPart[static_cast<std::size_t>(instance.part)];
+        if (known < 0) {
+            products.push_back({part.name, part.shell, part.colour});
+            known = static_cast<int>(products.size()) - 1;
+        }
+        brep::Frame frame;
+        frame.origin = m.transformPoint({0, 0, 0});
+        frame.z = z;
+        frame.x = x;
+        occurrences.push_back({instance.name, static_cast<std::size_t>(known), frame});
+    }
+
+    char stamp[32] = "1970-01-01T00:00:00";
+    const std::time_t now = std::time(nullptr);
+    if (const std::tm* utc = std::gmtime(&now)) std::strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%S", utc);
+
+    brep::Writer w;
+    const int app = w.add("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
+    w.add("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000," + brep::ref(app) + ")");
+    const int productContext = w.add("PRODUCT_CONTEXT(''," + brep::ref(app) + ",'mechanical')");
+    const int definitionContext = w.add("PRODUCT_DEFINITION_CONTEXT('part definition'," + brep::ref(app) + ",'design')");
+    const int length = w.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+    const int angle = w.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
+    const int solidAngle = w.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
+    const int uncertainty = w.add("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-06)," + brep::ref(length) +
+                                  ",'distance_accuracy_value','')");
+    const int context =
+        w.add("(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((" + brep::ref(uncertainty) +
+              "))GLOBAL_UNIT_ASSIGNED_CONTEXT((" + brep::ref(length) + "," + brep::ref(angle) + "," +
+              brep::ref(solidAngle) + "))REPRESENTATION_CONTEXT('',''))");
+    // A product with its definition and the shape that goes with it.
+    const auto product = [&](const std::string& name, const char* category, int& definition) {
+        const std::string title = brep::quoted(name);
+        const int id = w.add("PRODUCT(" + title + "," + title + ",'',(" + brep::ref(productContext) + "))");
+        w.add(std::string("PRODUCT_RELATED_PRODUCT_CATEGORY('") + category + "',$,(" + brep::ref(id) + "))");
+        const int formation = w.add("PRODUCT_DEFINITION_FORMATION('',''," + brep::ref(id) + ")");
+        definition = w.add("PRODUCT_DEFINITION('design',''," + brep::ref(formation) + "," +
+                           brep::ref(definitionContext) + ")");
+        return w.add("PRODUCT_DEFINITION_SHAPE('',''," + brep::ref(definition) + ")");
+    };
+
+    std::vector<int> styled;
+    for (Written& one : products) {
+        const int shape = product(one.name, "part", one.definition);
+        one.origin = w.axis2(brep::Frame{});
+        std::vector<int> items = {one.origin};
+        const std::vector<int> bodies = itemsOf(w, one.shell);
+        items.insert(items.end(), bodies.begin(), bodies.end());
+        one.representation =
+            w.add(std::string(one.shell.closed() ? "ADVANCED_BREP_SHAPE_REPRESENTATION" : "MANIFOLD_SURFACE_SHAPE_REPRESENTATION") +
+                  "(''," + brep::refList(items) + "," + brep::ref(context) + ")");
+        w.add("SHAPE_DEFINITION_REPRESENTATION(" + brep::ref(shape) + "," + brep::ref(one.representation) + ")");
+        // Its colour, on every body of it.
+        const auto channel = [](double v) { return brep::real(std::clamp(v, 0.0, 1.0)); };
+        const int colour = w.add("COLOUR_RGB(''," + channel(one.colour.x) + "," + channel(one.colour.y) + "," +
+                                 channel(one.colour.z) + ")");
+        const int fill = w.add("FILL_AREA_STYLE_COLOUR(''," + brep::ref(colour) + ")");
+        const int area = w.add("FILL_AREA_STYLE('',(" + brep::ref(fill) + "))");
+        const int surface = w.add("SURFACE_STYLE_FILL_AREA(" + brep::ref(area) + ")");
+        const int side = w.add("SURFACE_SIDE_STYLE('',(" + brep::ref(surface) + "))");
+        const int usage = w.add("SURFACE_STYLE_USAGE(.BOTH.," + brep::ref(side) + ")");
+        const int assignment = w.add("PRESENTATION_STYLE_ASSIGNMENT((" + brep::ref(usage) + "))");
+        for (const int body : bodies) {
+            styled.push_back(w.add("STYLED_ITEM('',(" + brep::ref(assignment) + ")," + brep::ref(body) + ")"));
+        }
+    }
+    // The whole: a product whose shape is nothing but the places of its parts.
+    int rootDefinition = 0;
+    const int rootShape = product(assembly.name, "assembly", rootDefinition);
+    std::vector<int> places = {w.axis2(brep::Frame{})};
+    for (const Occurrence& occurrence : occurrences) places.push_back(w.axis2(occurrence.frame));
+    const int rootRepresentation =
+        w.add("SHAPE_REPRESENTATION(''," + brep::refList(places) + "," + brep::ref(context) + ")");
+    w.add("SHAPE_DEFINITION_REPRESENTATION(" + brep::ref(rootShape) + "," + brep::ref(rootRepresentation) + ")");
+    for (std::size_t k = 0; k < occurrences.size(); ++k) {
+        const Written& one = products[occurrences[k].product];
+        const std::string id = brep::quoted(std::to_string(k + 1));
+        const int use = w.add("NEXT_ASSEMBLY_USAGE_OCCURRENCE(" + id + "," + brep::quoted(occurrences[k].name) +
+                              ",''," + brep::ref(rootDefinition) + "," + brep::ref(one.definition) + ",$)");
+        const int useShape = w.add("PRODUCT_DEFINITION_SHAPE('',''," + brep::ref(use) + ")");
+        const int moved = w.add("ITEM_DEFINED_TRANSFORMATION('',''," + brep::ref(one.origin) + "," +
+                                brep::ref(places[k + 1]) + ")");
+        const int relation =
+            w.add("(REPRESENTATION_RELATIONSHIP('',''," + brep::ref(one.representation) + "," +
+                  brep::ref(rootRepresentation) + ")REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(" +
+                  brep::ref(moved) + ")SHAPE_REPRESENTATION_RELATIONSHIP())");
+        w.add("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(" + brep::ref(relation) + "," + brep::ref(useShape) + ")");
+    }
+    if (!styled.empty()) {
+        w.add("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION(''," + brep::refList(styled) + "," +
+              brep::ref(context) + ")");
+    }
+    return brep::fileAround(brep::quoted(assembly.name), stamp, "B-Rep assembly", w.text());
+}
+
+void writeStep(const Assembly& assembly, const std::string& path) {
+    const std::string text = stepText(assembly);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("cannot open file for writing: " + path);
+    out << text;
+    out.flush();
+    if (!out) throw std::runtime_error("failed while writing file: " + path);
+}
+
+void writeStep(const Shell& shell, const std::string& path) {
+    const std::string text = stepText(shell);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("cannot open file for writing: " + path);
+    out << text;
+    out.flush();
+    if (!out) throw std::runtime_error("failed while writing file: " + path);
 }
 
 void writeStep(const Geometry& geometry, const std::string& path) {

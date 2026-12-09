@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <utility>
+#include <map>
 #include <vector>
 
 #include "cad/brep.hpp"
@@ -1165,6 +1167,1712 @@ TEST(nurbs_plane_sections) {
         wrong = {};
         wrong.tolerance = -1.0;
         CHECK_THROWS(nurbs::intersectPlane(flat, kOrigin, kX, wrong));
+    }
+}
+
+namespace {
+
+// How well the curves where two surfaces meet keep to both of them.
+struct MeetCheck {
+    double offA = 0.0;  // of the points, at the parameters they come with
+    double offB = 0.0;
+    double sag = 0.0;   // of the middles of the lines between points, from either surface
+    double length = 0.0;
+    int closed = 0;
+    int open = 0;
+};
+
+MeetCheck checkMeet(const Surface& a, const Surface& b, const std::vector<nurbs::IntersectionCurve>& curves) {
+    MeetCheck c;
+    for (const nurbs::IntersectionCurve& curve : curves) {
+        (curve.closed ? c.closed : c.open) += 1;
+        c.length += curve.length();
+        const std::size_t n = curve.points.size();
+        if (n < 2 || curve.uvA.size() != n || curve.uvB.size() != n) c.offA = 1e300;
+        for (std::size_t i = 0; i < n; ++i) {
+            c.offA = std::max(c.offA, (a.at(curve.uvA[i].first, curve.uvA[i].second) - curve.points[i]).length());
+            c.offB = std::max(c.offB, (b.at(curve.uvB[i].first, curve.uvB[i].second) - curve.points[i]).length());
+        }
+        const std::size_t step = std::max<std::size_t>(1, n / 8);
+        for (std::size_t i = 0; i + 1 < n || (curve.closed && i < n); i += step) {
+            const Vec3 middle = (curve.points[i] + curve.points[(i + 1) % n]) * 0.5;
+            c.sag = std::max({c.sag, distanceTo(a, middle), distanceTo(b, middle)});
+        }
+    }
+    return c;
+}
+
+}  // namespace
+
+TEST(nurbs_surface_intersections) {
+    nurbs::SectionOptions loose;
+    loose.tolerance = 1e-4;
+    const Surface ball = nurbs::sphere(kOrigin, 5.0);
+
+    // Two spheres meet in a circle, whichever comes first.
+    {
+        const Surface other = nurbs::sphere({6.0, 0.0, 0.0}, 5.0);
+        for (const bool swapped : {false, true}) {
+            const Surface& a = swapped ? other : ball;
+            const Surface& b = swapped ? ball : other;
+            const std::vector<nurbs::IntersectionCurve> curves = nurbs::intersect(a, b, loose);
+            const MeetCheck c = checkMeet(a, b, curves);
+            CHECK(curves.size() == 1 && c.closed == 1);
+            CHECK_NEAR(c.offA, 0.0, 1e-9);
+            CHECK_NEAR(c.offB, 0.0, 1e-9);
+            CHECK(c.sag <= 2e-4);
+            CHECK_NEAR(c.length, 2.0 * kPi * 4.0, 1e-3);
+            for (const Vec3& p : curves.front().points) {
+                CHECK_NEAR(p.x, 3.0, 1e-9);
+                CHECK_NEAR(std::hypot(p.y, p.z), 4.0, 1e-9);
+            }
+        }
+        // The usual tolerance, and the curve as a spline.
+        const std::vector<nurbs::IntersectionCurve> fine = nurbs::intersect(ball, other);
+        CHECK(fine.size() == 1);
+        CHECK_NEAR(fine.front().length(), 2.0 * kPi * 4.0, 1e-4);
+        const Curve circle = fine.front().curve();
+        CHECK(circle.closed());
+        for (int i = 0; i <= 20; ++i) {
+            const Vec3 p = circle.at(circle.last() * i / 20.0);
+            CHECK_NEAR(std::hypot(p.y, p.z), 4.0, 1e-4);
+        }
+        // Swapping the surfaces turns the curve round.
+        const std::vector<nurbs::IntersectionCurve> back = nurbs::intersect(other, ball);
+        CHECK(turning(fine.front().points, {3.0, 0.0, 0.0}, kX) * turning(back.front().points, {3.0, 0.0, 0.0}, kX) < 0.0);
+    }
+
+    // A cylinder through a sphere: two circles along the axis, two closed
+    // curves when it goes through off the middle or sideways.
+    {
+        const Surface tube = nurbs::cylinder({0.0, 0.0, -8.0}, kZ, 1.0, 16.0);
+        for (const bool swapped : {false, true}) {
+            const Surface& a = swapped ? tube : ball;
+            const Surface& b = swapped ? ball : tube;
+            const std::vector<nurbs::IntersectionCurve> curves = nurbs::intersect(a, b, loose);
+            const MeetCheck c = checkMeet(a, b, curves);
+            CHECK(curves.size() == 2 && c.closed == 2);
+            CHECK_NEAR(c.length, 2.0 * (2.0 * kPi * 1.0), 1e-3);
+            for (const nurbs::IntersectionCurve& curve : curves) {
+                for (const Vec3& p : curve.points) CHECK_NEAR(std::abs(p.z), std::sqrt(24.0), 1e-9);
+            }
+        }
+        for (const Surface& through : {nurbs::cylinder({0.3, 0.2, -8.0}, kZ, 2.0, 16.0),
+                                       nurbs::cylinder({-8.0, 0.4, 0.7}, kX, 2.0, 16.0)}) {
+            const std::vector<nurbs::IntersectionCurve> curves = nurbs::intersect(ball, through, loose);
+            const MeetCheck c = checkMeet(ball, through, curves);
+            CHECK(curves.size() == 2 && c.closed == 2);
+            CHECK_NEAR(c.offA, 0.0, 1e-9);
+            CHECK_NEAR(c.offB, 0.0, 1e-9);
+            CHECK(c.sag <= 2e-4);
+            const MeetCheck back = checkMeet(through, ball, nurbs::intersect(through, ball, loose));
+            CHECK(back.closed == 2);
+            CHECK_NEAR(back.length, c.length, 1e-3);
+        }
+    }
+
+    // Pipes of different width crossing: two closed curves, or one when the
+    // thin one only cuts into the side of the other.
+    {
+        const Surface wide = nurbs::cylinder({0.0, 0.0, -6.0}, kZ, 2.0, 12.0);
+        const Surface thin = nurbs::cylinder({-6.0, 0.0, 0.0}, kX, 1.0, 12.0);
+        const std::vector<nurbs::IntersectionCurve> curves = nurbs::intersect(wide, thin, loose);
+        const MeetCheck c = checkMeet(wide, thin, curves);
+        CHECK(curves.size() == 2 && c.closed == 2);
+        CHECK(c.sag <= 2e-4);
+        for (const nurbs::IntersectionCurve& curve : curves) {
+            for (const Vec3& p : curve.points) {
+                CHECK_NEAR(std::hypot(p.x, p.y), 2.0, 1e-9);
+                CHECK_NEAR(std::hypot(p.y, p.z), 1.0, 1e-9);
+            }
+        }
+        CHECK_NEAR(checkMeet(thin, wide, nurbs::intersect(thin, wide, loose)).length, c.length, 1e-3);
+        const Surface skew = nurbs::cylinder({-6.0, 0.5, 0.3}, {1.0, 0.2, 0.1}, 1.0, 12.0);
+        // Its axis passes the other axis at a distance, so it comes out on
+        // one side only... or on both: the count is what both orders agree on.
+        const std::vector<nurbs::IntersectionCurve> one = nurbs::intersect(wide, skew, loose);
+        const std::vector<nurbs::IntersectionCurve> other = nurbs::intersect(skew, wide, loose);
+        CHECK(!one.empty() && one.size() == other.size());
+        CHECK_NEAR(checkMeet(wide, skew, one).length, checkMeet(skew, wide, other).length, 1e-3);
+        CHECK(checkMeet(wide, skew, one).open == 0);
+    }
+
+    // A curve that ends where it leaves the smaller surface, and one found
+    // over the seam of the second surface.
+    {
+        const Surface flat = nurbs::bilinear({2, -1, 0}, {6, -1, 0}, {2, 1, 0}, {6, 1, 0});
+        for (const bool swapped : {false, true}) {
+            const Surface& a = swapped ? flat : ball;
+            const Surface& b = swapped ? ball : flat;
+            const std::vector<nurbs::IntersectionCurve> curves = nurbs::intersect(a, b, loose);
+            CHECK(curves.size() == 1 && !curves.front().closed);
+            CHECK_NEAR(curves.front().length(), 10.0 * std::asin(0.2), 1e-4);
+            CHECK_NEAR(std::abs(curves.front().points.front().y), 1.0, 1e-9);
+            CHECK_NEAR(std::abs(curves.front().points.back().y), 1.0, 1e-9);
+        }
+        const Surface sheet = nurbs::bilinear({-9, -9, 3}, {9, -9, 3}, {-9, 9, 3}, {9, 9, 3});
+        CHECK_NEAR(checkMeet(ball, sheet, nurbs::intersect(ball, sheet, loose)).length, 2.0 * kPi * 4.0, 1e-3);
+        const std::vector<nurbs::IntersectionCurve> onSheet = nurbs::intersect(sheet, ball, loose);
+        CHECK(onSheet.size() == 1 && onSheet.front().closed);
+        CHECK_NEAR(onSheet.front().length(), 2.0 * kPi * 4.0, 1e-3);
+    }
+
+    // A torus: with a sphere on its tube, a cylinder along its axis, a
+    // cylinder through both sides of it.
+    {
+        const Surface ring = nurbs::torus(kOrigin, kZ, 5.0, 1.5);
+        const Surface bead = nurbs::sphere({5.0, 0.0, 0.0}, 2.5);
+        const MeetCheck onTube = checkMeet(ring, bead, nurbs::intersect(ring, bead, loose));
+        CHECK(onTube.closed == 2 && onTube.open == 0);
+        CHECK(onTube.sag <= 2e-4);
+        const Surface sleeve = nurbs::cylinder({0.0, 0.0, -4.0}, kZ, 5.0, 8.0);
+        const MeetCheck top = checkMeet(ring, sleeve, nurbs::intersect(ring, sleeve, loose));
+        CHECK(top.closed == 2 && top.open == 0);
+        CHECK_NEAR(top.length, 2.0 * (2.0 * kPi * 5.0), 2e-3);
+        const Surface spit = nurbs::cylinder({-9.0, 0.0, 0.3}, kX, 1.0, 18.0);
+        const MeetCheck four = checkMeet(ring, spit, nurbs::intersect(ring, spit, loose));
+        CHECK(four.closed == 4 && four.open == 0);
+        CHECK_NEAR(four.offB, 0.0, 1e-9);
+        CHECK_NEAR(checkMeet(spit, ring, nurbs::intersect(spit, ring, loose)).length, four.length, 2e-3);
+    }
+
+    // Two free-form surfaces over the same square: the same curves either
+    // way round, each ending on the border of both.
+    {
+        std::vector<std::vector<Vec3>> high, low;
+        for (int i = 0; i <= 8; ++i) {
+            high.emplace_back();
+            low.emplace_back();
+            for (int j = 0; j <= 8; ++j) {
+                high.back().push_back({i * 1.0, j * 1.0, std::sin(i * 0.9) * std::cos(j * 0.7)});
+                low.back().push_back({i * 1.0, j * 1.0, 0.3 * std::cos(i * 0.5 + j * 0.8)});
+            }
+        }
+        const Surface hills = nurbs::interpolate(high);
+        const Surface waves = nurbs::interpolate(low);
+        const std::vector<nurbs::IntersectionCurve> one = nurbs::intersect(hills, waves, loose);
+        const std::vector<nurbs::IntersectionCurve> other = nurbs::intersect(waves, hills, loose);
+        const MeetCheck c = checkMeet(hills, waves, one);
+        CHECK(one.size() == 5 && other.size() == 5);
+        CHECK(c.open == 5);
+        CHECK_NEAR(c.offA, 0.0, 1e-9);
+        CHECK_NEAR(c.offB, 0.0, 1e-9);
+        CHECK(c.sag <= 2e-4);
+        CHECK_NEAR(checkMeet(waves, hills, other).length, c.length, 1e-3);
+        for (const nurbs::IntersectionCurve& curve : one) {
+            for (const Vec3& end : {curve.points.front(), curve.points.back()}) {
+                const double toBorder = std::min({end.x, 8.0 - end.x, end.y, 8.0 - end.y});
+                CHECK_NEAR(toBorder, 0.0, 1e-7);
+            }
+        }
+        // Against the cut by a plane, which is found another way.
+        const Surface slab = nurbs::bilinear({-1, -1, 0.2}, {9, -1, 0.2}, {-1, 9, 0.2}, {9, 9, 0.2});
+        double byPlane = 0.0;
+        const std::vector<nurbs::Section> cuts = nurbs::intersectPlane(hills, {0.0, 0.0, 0.2}, kZ, loose);
+        for (const nurbs::Section& cut : cuts) byPlane += cut.length();
+        const std::vector<nurbs::IntersectionCurve> bySlab = nurbs::intersect(hills, slab, loose);
+        CHECK(bySlab.size() == cuts.size());
+        CHECK_NEAR(checkMeet(hills, slab, bySlab).length, byPlane, 1e-3);
+    }
+
+    // Nothing in common, and too much.
+    CHECK(nurbs::intersect(ball, nurbs::sphere({20.0, 0.0, 0.0}, 5.0)).empty());
+    CHECK(nurbs::intersect(ball, nurbs::sphere({7.5, 7.5, 0.0}, 5.0)).empty());
+    CHECK_THROWS(nurbs::intersect(ball, ball));
+    nurbs::SectionOptions wrong;
+    wrong.cellsPerSpan = 0;
+    CHECK_THROWS(nurbs::intersect(ball, nurbs::sphere({6.0, 0.0, 0.0}, 5.0), wrong));
+}
+
+namespace {
+
+// What a mesh of triangles amounts to: its area, how many edges only one
+// triangle has (its rim), and how many have more than two.
+struct MeshSum {
+    double area = 0.0;
+    int rim = 0;
+    int crowded = 0;
+};
+
+MeshSum sumOf(const cad::TriMesh& mesh) {
+    MeshSum sum;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> uses;
+    for (const auto& t : mesh.triangles) {
+        sum.area += 0.5 * cross(mesh.vertices[t[1]] - mesh.vertices[t[0]], mesh.vertices[t[2]] - mesh.vertices[t[0]]).length();
+        for (int e = 0; e < 3; ++e) {
+            const std::uint32_t a = t[static_cast<std::size_t>(e)], b = t[static_cast<std::size_t>((e + 1) % 3)];
+            uses[{std::min(a, b), std::max(a, b)}] += 1;
+        }
+    }
+    for (const auto& use : uses) {
+        sum.rim += use.second == 1;
+        sum.crowded += use.second > 2;
+    }
+    return sum;
+}
+
+double areaOf(const std::vector<nurbs::TrimmedSurface>& pieces) {
+    double sum = 0.0;
+    for (const nurbs::TrimmedSurface& piece : pieces) sum += piece.area();
+    return sum;
+}
+
+}  // namespace
+
+TEST(nurbs_trimmed_surfaces) {
+    nurbs::SectionOptions loose;
+    loose.tolerance = 1e-4;
+    const Surface plate = nurbs::bilinear({0, 0, 0}, {10, 0, 0}, {0, 10, 0}, {10, 10, 0});
+
+    // Nothing to cut along: the whole surface.
+    {
+        const std::vector<nurbs::TrimmedSurface> whole = nurbs::split(plate, std::vector<nurbs::UvPath>{});
+        CHECK(whole.size() == 1 && whole.front().holes.empty());
+        CHECK_NEAR(whole.front().area(), 100.0, 1e-9);
+        CHECK(whole.front().contains(0.5, 0.5));
+        const MeshSum mesh = sumOf(whole.front().tessellate(4, 4));
+        CHECK_NEAR(mesh.area, 100.0, 1e-9);
+        CHECK(mesh.crowded == 0);
+    }
+
+    // A straight cut, by hand and by a plane.
+    {
+        const std::vector<nurbs::TrimmedSurface> two = nurbs::split(plate, {{{0.3, 0.0}, {0.3, 1.0}}});
+        CHECK(two.size() == 2);
+        std::vector<double> areas{two[0].area(), two[1].area()};
+        std::sort(areas.begin(), areas.end());
+        CHECK_NEAR(areas[0], 30.0, 1e-9);
+        CHECK_NEAR(areas[1], 70.0, 1e-9);
+        CHECK(two[0].contains(0.1, 0.5) != two[1].contains(0.1, 0.5));
+        CHECK(two[0].contains(0.9, 0.5) != two[0].contains(0.1, 0.5));
+
+        const std::vector<nurbs::TrimmedSurface> slanted =
+            nurbs::split(plate, nurbs::intersectPlane(plate, {2.0, 0.0, 0.0}, Vec3{1.0, 1.0, 0.0}));
+        CHECK(slanted.size() == 2);
+        CHECK_NEAR(std::min(slanted[0].area(), slanted[1].area()), 2.0, 1e-9);
+        CHECK_NEAR(areaOf(slanted), 100.0, 1e-9);
+
+        // Two cuts that do not cross: three pieces.
+        const std::vector<nurbs::TrimmedSurface> three =
+            nurbs::split(plate, {{{0.3, 0.0}, {0.3, 1.0}}, {{1.0, 0.8}, {0.6, 0.5}, {1.0, 0.2}}});
+        CHECK(three.size() == 3);
+        CHECK_NEAR(areaOf(three), 100.0, 1e-9);
+        double smallest = 1e300;
+        for (const nurbs::TrimmedSurface& piece : three) smallest = std::min(smallest, piece.area());
+        CHECK_NEAR(smallest, 12.0, 1e-9);
+    }
+
+    // A round hole: the disc, and the plate round it.
+    {
+        const Surface drill = nurbs::cylinder({4.0, 5.0, -3.0}, kZ, 2.0, 6.0);
+        const std::vector<nurbs::IntersectionCurve> curves = nurbs::intersect(plate, drill, loose);
+        const std::vector<nurbs::TrimmedSurface> pieces = nurbs::split(plate, curves);
+        CHECK(pieces.size() == 2);
+        const nurbs::TrimmedSurface& rest = pieces[0].holes.empty() ? pieces[1] : pieces[0];
+        const nurbs::TrimmedSurface& disc = pieces[0].holes.empty() ? pieces[0] : pieces[1];
+        CHECK(rest.holes.size() == 1 && disc.holes.empty());
+        CHECK_NEAR(disc.area(), kPi * 4.0, 2e-3);
+        CHECK_NEAR(rest.area(), 100.0 - kPi * 4.0, 2e-3);
+        CHECK(disc.contains(0.4, 0.5) && !rest.contains(0.4, 0.5));
+        CHECK(!disc.contains(0.9, 0.9) && rest.contains(0.9, 0.9));
+        CHECK(!rest.contains(1.5, 0.5));
+        for (const Vec3& p : rest.outline(1)) CHECK_NEAR(std::hypot(p.x - 4.0, p.y - 5.0), 2.0, 1e-9);
+        CHECK_THROWS(rest.outline(2));
+
+        // The triangles fill the piece: its area, a rim round the outside
+        // and round the hole, no edge with three triangles, nothing in the hole.
+        const cad::TriMesh mesh = rest.tessellate(6, 6);
+        const MeshSum sum = sumOf(mesh);
+        CHECK_NEAR(sum.area, 100.0 - kPi * 4.0, 2e-3);
+        CHECK(sum.crowded == 0 && sum.rim > 0);
+        for (const auto& t : mesh.triangles) {
+            const Vec3 middle = (mesh.vertices[t[0]] + mesh.vertices[t[1]] + mesh.vertices[t[2]]) / 3.0;
+            CHECK(std::hypot(middle.x - 4.0, middle.y - 5.0) > 2.0 - 1e-3);
+            for (int e = 0; e < 3; ++e) {
+                const Vec3 side = mesh.vertices[t[static_cast<std::size_t>((e + 1) % 3)]] - mesh.vertices[t[static_cast<std::size_t>(e)]];
+                CHECK(std::hypot(side.x, side.y) <= 10.0 / 6.0 + 1e-9);
+            }
+        }
+        const MeshSum discSum = sumOf(disc.tessellate(6, 6));
+        CHECK_NEAR(discSum.area, kPi * 4.0, 2e-3);
+        CHECK(discSum.crowded == 0);
+
+        // The cylinder, as the second surface: below the plate, above it.
+        const std::vector<nurbs::TrimmedSurface> halves = nurbs::split(drill, curves, false);
+        CHECK(halves.size() == 2);
+        CHECK_NEAR(halves[0].area(), 2.0 * kPi * 2.0 * 3.0, 2e-3);
+        CHECK_NEAR(halves[1].area(), 2.0 * kPi * 2.0 * 3.0, 2e-3);
+
+        // Two holes.
+        const Surface other = nurbs::cylinder({8.0, 2.0, -3.0}, kZ, 1.0, 6.0);
+        std::vector<nurbs::UvPath> cuts = nurbs::cutsOf(plate, curves);
+        for (nurbs::UvPath& cut : nurbs::cutsOf(plate, nurbs::intersect(plate, other, loose))) cuts.push_back(cut);
+        const std::vector<nurbs::TrimmedSurface> withTwo = nurbs::split(plate, cuts);
+        CHECK(withTwo.size() == 3);
+        for (const nurbs::TrimmedSurface& piece : withTwo) {
+            if (piece.holes.size() != 2) continue;
+            CHECK_NEAR(piece.area(), 100.0 - kPi * 5.0, 3e-3);
+            const MeshSum twoSum = sumOf(piece.tessellate(6, 6));
+            CHECK_NEAR(twoSum.area, 100.0 - kPi * 5.0, 3e-3);
+            CHECK(twoSum.crowded == 0);
+        }
+        CHECK_NEAR(areaOf(withTwo), 100.0, 1e-6);
+    }
+
+    // A sphere cut by a plane: the cap has the area 2 pi r h.
+    const Surface ball = nurbs::sphere(kOrigin, 5.0);
+    {
+        const std::vector<nurbs::TrimmedSurface> pieces =
+            nurbs::split(ball, nurbs::intersectPlane(ball, {0.0, 0.0, 3.0}, kZ, loose));
+        CHECK(pieces.size() == 2);
+        std::vector<double> areas{pieces[0].area(), pieces[1].area()};
+        std::sort(areas.begin(), areas.end());
+        CHECK_NEAR(areas[0], 2.0 * kPi * 5.0 * 2.0, 1e-4 * std::abs(2.0 * kPi * 5.0 * 2.0));
+        CHECK_NEAR(areas[1], 2.0 * kPi * 5.0 * 8.0, 1e-4 * std::abs(2.0 * kPi * 5.0 * 8.0));
+        // A plane that does not go along a line of the parameters.
+        const Vec3 tilted = Vec3{0.3, -0.5, 0.8}.normalized();
+        const std::vector<nurbs::TrimmedSurface> skew =
+            nurbs::split(ball, nurbs::intersectPlane(ball, tilted * 4.0, tilted, loose));
+        double cap = 0.0;
+        for (const nurbs::TrimmedSurface& piece : skew) {
+            bool above = true;
+            for (const Vec3& p : piece.tessellate(4, 4).vertices) above = above && dot(p, tilted) > 4.0 - 1e-3;
+            if (above) cap += piece.area();
+        }
+        CHECK_NEAR(cap, 2.0 * kPi * 5.0 * 1.0, 2e-4 * std::abs(2.0 * kPi * 5.0 * 1.0));
+        CHECK_NEAR(areaOf(skew), 4.0 * kPi * 25.0, 1e-4 * std::abs(4.0 * kPi * 25.0));
+    }
+
+    // A pipe through a sphere, across its seam: the pieces of each surface
+    // add up to the whole of it, and what the pipe cuts out of the sphere
+    // is what lies inside the pipe.
+    {
+        const Surface pipe = nurbs::cylinder({-8.0, 0.4, 0.7}, kX, 2.0, 16.0);
+        const std::vector<nurbs::IntersectionCurve> curves = nurbs::intersect(ball, pipe, loose);
+        const std::vector<nurbs::TrimmedSurface> ofBall = nurbs::split(ball, curves);
+        const std::vector<nurbs::TrimmedSurface> ofPipe = nurbs::split(pipe, curves, false);
+        CHECK(ofBall.size() >= 3 && ofPipe.size() == 3);
+        CHECK_NEAR(areaOf(ofBall), 4.0 * kPi * 25.0, 1e-4 * std::abs(4.0 * kPi * 25.0));
+        CHECK_NEAR(areaOf(ofPipe), 2.0 * kPi * 2.0 * 16.0, 1e-4 * std::abs(2.0 * kPi * 2.0 * 16.0));
+        double within = 0.0, meshWithin = 0.0;
+        for (const nurbs::TrimmedSurface& piece : ofBall) {
+            const cad::TriMesh mesh = piece.tessellate(8, 8);
+            int in = 0, out = 0;
+            for (const auto& t : mesh.triangles) {
+                const Vec3 middle = (mesh.vertices[t[0]] + mesh.vertices[t[1]] + mesh.vertices[t[2]]) / 3.0;
+                (std::hypot(middle.y - 0.4, middle.z - 0.7) < 2.0 ? in : out) += 1;
+            }
+            CHECK(in == 0 || out == 0);  // a piece is on one side of the pipe
+            CHECK(sumOf(mesh).crowded == 0);
+            if (out == 0) {
+                within += piece.area();
+                meshWithin += sumOf(mesh).area;
+            }
+        }
+        CHECK(within > 20.0 && within < 30.0);  // two caps of radius about two
+        CHECK_NEAR(meshWithin, within, 5e-3 * std::abs(within));
+        // The middle of the pipe is the piece inside the sphere.
+        double inside = 0.0;
+        for (const nurbs::TrimmedSurface& piece : ofPipe) {
+            bool all = true;
+            for (const Vec3& p : piece.tessellate(4, 4).vertices) all = all && p.length() < 5.0 + 1e-3;
+            if (all) inside += piece.area();
+        }
+        CHECK(inside > 2.0 * kPi * 2.0 * 8.0 && inside < 2.0 * kPi * 2.0 * 10.0);
+    }
+
+    // What cannot be divided along.
+    CHECK_THROWS(nurbs::split(plate, {{{0.3, 0.0}, {0.3, 0.5}}}));
+    CHECK_THROWS(nurbs::split(plate, {{{0.3, 0.0}, {1.3, 0.5}}}));
+    CHECK_THROWS(nurbs::split(plate, {{{0.3, 0.0}}}));
+    nurbs::TrimmedSurface empty;
+    empty.surface = plate;
+    CHECK_THROWS(empty.area());
+    // A curve that ends inside the surface is left out when the cuts come
+    // from an intersection.
+    const Surface fin = nurbs::bilinear({5, 5, -1}, {20, 5, -1}, {5, 5, 1}, {20, 5, 1});
+    CHECK(nurbs::split(plate, nurbs::intersect(plate, fin, loose)).size() == 1);
+}
+
+namespace {
+
+// How far a curve is from the line of a surface it is meant to be: the
+// largest distance at evenly spaced shares of both.
+double offIso(const Curve& curve, const Curve& iso) {
+    double worst = 0.0;
+    for (int i = 0; i <= 40; ++i) {
+        const double s = i / 40.0;
+        worst = std::max(worst, (curve.at(curve.first() + (curve.last() - curve.first()) * s) -
+                                 iso.at(iso.first() + (iso.last() - iso.first()) * s)).length());
+    }
+    return worst;
+}
+
+// How far a curve is from a surface, wherever on it.
+double offSurface(const Curve& curve, const Surface& surface) {
+    double worst = 0.0;
+    for (int i = 0; i <= 40; ++i) {
+        worst = std::max(worst, distanceTo(surface, curve.at(curve.first() + (curve.last() - curve.first()) * i / 40.0)));
+    }
+    return worst;
+}
+
+}  // namespace
+
+TEST(nurbs_curve_networks) {
+    // Four straight sides: the bilinear patch.
+    {
+        const Vec3 a{0, 0, 0}, b{4, 0, 1}, c{0, 3, 2}, d{5, 4, -1};
+        const Surface patch = nurbs::coons(nurbs::line(a, b), nurbs::line(c, d), nurbs::line(a, c), nurbs::line(b, d));
+        const Surface flat = nurbs::bilinear(a, b, c, d);
+        for (int i = 0; i <= 4; ++i) {
+            for (int j = 0; j <= 4; ++j) {
+                CHECK_NEAR((patch.at(i / 4.0, j / 4.0) - flat.at(i / 4.0, j / 4.0)).length(), 0.0, 1e-12);
+            }
+        }
+    }
+
+    // Four curved sides: each is an edge of the patch, whichever way round
+    // it was given.
+    {
+        const Curve bottom = nurbs::interpolate({{0, 0, 0}, {1, 0, 0.6}, {2.2, 0, 0.9}, {3, 0, 0.2}, {4, 0, 0}});
+        const Curve top = nurbs::interpolate({{0, 3, 1}, {1.5, 3.2, 1.8}, {3, 3.1, 1.6}, {4, 3, 0.5}});
+        const Curve left = nurbs::interpolate({{0, 0, 0}, {-0.2, 1, 0.8}, {0.1, 2, 1.1}, {0, 3, 1}});
+        const Curve right = nurbs::bezier({{4, 0, 0}, {4.5, 1, 0.5}, {4.2, 2, 0.9}, {4, 3, 0.5}});
+        const Surface patch = nurbs::coons(bottom, top, left, right);
+        CHECK(!patch.rational());
+        CHECK_NEAR(offIso(bottom, patch.isoV(0.0)), 0.0, 1e-10);
+        CHECK_NEAR(offIso(top, patch.isoV(1.0)), 0.0, 1e-10);
+        CHECK_NEAR(offIso(left, patch.isoU(0.0)), 0.0, 1e-10);
+        CHECK_NEAR(offIso(right, patch.isoU(1.0)), 0.0, 1e-10);
+        const Surface turned = nurbs::coons(bottom, top.reversed(), left.reversed(), right);
+        for (int i = 0; i <= 5; ++i) {
+            for (int j = 0; j <= 5; ++j) {
+                CHECK_NEAR((patch.at(i / 5.0, j / 5.0) - turned.at(i / 5.0, j / 5.0)).length(), 0.0, 1e-10);
+            }
+        }
+        // A side that does not reach its corner.
+        CHECK_THROWS(nurbs::coons(bottom, top, left, right.transformed(Mat4::translation({0.0, 0.0, 0.3}))));
+    }
+
+    // One curve moved along another: the patch is that surface.
+    {
+        const Curve c = nurbs::interpolate({{0, 0, 0}, {1, 0.3, 0.5}, {2, -0.2, 0.8}, {3, 0, 0.1}});
+        const Curve d = nurbs::interpolate({{0, 0, 0}, {0.2, 1, 0.4}, {-0.1, 2, 0.3}, {0.3, 3, 1.0}});
+        const Vec3 alongC = c.at(c.last()) - c.at(c.first());
+        const Vec3 alongD = d.at(d.last()) - d.at(d.first());
+        const Surface patch = nurbs::coons(c, c.transformed(Mat4::translation(alongD)), d,
+                                           d.transformed(Mat4::translation(alongC)));
+        for (int i = 0; i <= 6; ++i) {
+            for (int j = 0; j <= 6; ++j) {
+                const Vec3 expected = c.at(c.first() + (c.last() - c.first()) * i / 6.0) +
+                                      d.at(d.first() + (d.last() - d.first()) * j / 6.0) - c.at(c.first());
+                CHECK_NEAR((patch.at(i / 6.0, j / 6.0) - expected).length(), 0.0, 1e-10);
+            }
+        }
+    }
+
+    // Sides that are arcs are rational, so they are drawn again: close, not exact.
+    {
+        const Curve bottom = nurbs::arc({0, 0, 0}, {2, 0, 0}, {0, 0, 2}, 0.0, kPi);   // from (2,0,0) over the top to (-2,0,0)
+        const Curve top = nurbs::arc({0, 5, 0}, {2, 0, 0}, {0, 0, 2}, 0.0, kPi);
+        const Surface vault = nurbs::coons(bottom, top, nurbs::line({2, 0, 0}, {2, 5, 0}), nurbs::line({-2, 0, 0}, {-2, 5, 0}));
+        double worst = 0.0;
+        for (int i = 0; i <= 12; ++i) {
+            for (int j = 0; j <= 4; ++j) {
+                const Vec3 p = vault.at(i / 12.0, j / 4.0);
+                worst = std::max(worst, std::abs(std::hypot(p.x, p.z) - 2.0));
+                CHECK_NEAR(p.y, 5.0 * j / 4.0, 1e-9);
+            }
+        }
+        CHECK(worst < 2e-4);
+        nurbs::NetworkOptions finer;
+        finer.fit = 1e-7;
+        const Surface better = nurbs::coons(bottom, top, nurbs::line({2, 0, 0}, {2, 5, 0}), nurbs::line({-2, 0, 0}, {-2, 5, 0}), finer);
+        double less = 0.0;
+        for (int i = 0; i <= 12; ++i) less = std::max(less, std::abs(std::hypot(better.at(i / 12.0, 0.5).x, better.at(i / 12.0, 0.5).z) - 2.0));
+        CHECK(less < 1e-6);
+    }
+
+    // A network cut out of a surface: every curve of it lies in the result,
+    // and the more curves, the closer the result is to the surface.
+    {
+        std::vector<std::vector<Vec3>> grid;
+        for (int i = 0; i <= 8; ++i) {
+            grid.emplace_back();
+            for (int j = 0; j <= 8; ++j) grid.back().push_back({i * 1.0, j * 1.0, std::sin(i * 0.9) * std::cos(j * 0.7)});
+        }
+        const Surface hills = nurbs::interpolate(grid);
+        const auto along = [&](double s, bool u) {
+            return u ? hills.firstU() + (hills.lastU() - hills.firstU()) * s
+                     : hills.firstV() + (hills.lastV() - hills.firstV()) * s;
+        };
+        double before = 1e300;
+        for (const int count : {3, 5, 9}) {
+            std::vector<Curve> profiles, guides;
+            for (int k = 0; k < count; ++k) {
+                profiles.push_back(hills.isoV(along(k / (count - 1.0), false)));
+                guides.push_back(hills.isoU(along(k / (count - 1.0), true)));
+            }
+            const nurbs::CurveNetwork net = nurbs::gordonNetwork(profiles, guides);
+            CHECK(static_cast<int>(net.guideU.size()) == count && static_cast<int>(net.profileV.size()) == count);
+            for (int k = 0; k < count; ++k) {
+                CHECK_NEAR(offIso(profiles[static_cast<std::size_t>(k)], net.surface.isoV(net.profileV[static_cast<std::size_t>(k)])), 0.0, 1e-9);
+                CHECK_NEAR(offIso(guides[static_cast<std::size_t>(k)], net.surface.isoU(net.guideU[static_cast<std::size_t>(k)])), 0.0, 1e-9);
+            }
+            double worst = 0.0;
+            for (int i = 0; i <= 16; ++i) {
+                for (int j = 0; j <= 16; ++j) {
+                    worst = std::max(worst, distanceTo(net.surface, hills.at(along(i / 16.0, true), along(j / 16.0, false))));
+                }
+            }
+            CHECK(worst < before * 0.6);
+            before = worst;
+        }
+        CHECK(before < 0.02);
+    }
+
+    // Curves drawn independently, each with its own parameters, some the
+    // other way round, running on past the outer curves: the surface still
+    // passes through all of them, between the outer ones.
+    {
+        const auto height = [](double x, double y) { return 0.4 * std::sin(0.5 * x) + 0.05 * y * y - 0.02 * x * y; };
+        std::vector<Curve> profiles, guides;
+        const double ys[] = {0.0, 1.5, 2.5, 4.0};
+        const double xs[] = {0.0, 2.0, 3.0, 6.0};
+        for (int k = 0; k < 4; ++k) {
+            std::vector<Vec3> points;
+            for (int i = -1; i <= 8 + k; ++i) {  // more points on some, and past both ends
+                const double s = static_cast<double>(i) / (7 + k);
+                const double x = 6.0 * (k % 2 == 0 ? s : s * s * (3.0 - 2.0 * s) + 0.0) ;
+                points.push_back({x, ys[k], height(x, ys[k])});
+            }
+            if (k == 2) std::reverse(points.begin(), points.end());
+            profiles.push_back(nurbs::interpolate(points));
+        }
+        for (int l = 0; l < 4; ++l) {
+            std::vector<Vec3> points;
+            for (int j = 0; j <= 9; ++j) {
+                const double y = 4.0 * std::pow(j / 9.0, 1.0 + 0.3 * l);
+                points.push_back({xs[l], y, height(xs[l], y)});
+            }
+            if (l == 1) std::reverse(points.begin(), points.end());
+            guides.push_back(nurbs::interpolate(points));
+        }
+        nurbs::NetworkOptions options;
+        options.tolerance = 2e-3;  // the curves are fits of the same shape, not the same curve
+        const nurbs::CurveNetwork net = nurbs::gordonNetwork(profiles, guides, options);
+        // The surface ends at the outer curves.
+        CHECK_NEAR(net.surface.at(0.0, 0.0).x, 0.0, 1e-3);
+        CHECK_NEAR(net.surface.at(1.0, 1.0).x, 6.0, 1e-3);
+        CHECK_NEAR(net.surface.at(1.0, 1.0).y, 4.0, 1e-3);
+        for (const Curve& guide : guides) CHECK(offSurface(guide, net.surface) < 3e-3);
+        for (std::size_t k = 0; k < 4; ++k) {
+            // The stretch of the profile between the outer guides.
+            const Curve iso = net.surface.isoV(net.profileV[k]);
+            double worst = 0.0;
+            for (int i = 0; i <= 30; ++i) {
+                const Vec3 p = iso.at(i / 30.0);
+                worst = std::max(worst, (profiles[k].at(profiles[k].closestParameter(p)) - p).length());
+            }
+            CHECK(worst < 3e-3);
+        }
+        // And it is the shape the curves were taken from.
+        double worst = 0.0;
+        for (int i = 0; i <= 12; ++i) {
+            for (int j = 0; j <= 12; ++j) {
+                const Vec3 p = net.surface.at(i / 12.0, j / 12.0);
+                worst = std::max(worst, std::abs(p.z - height(p.x, p.y)));
+            }
+        }
+        CHECK(worst < 0.02);
+        nurbs::NetworkOptions more = options;
+        more.samples = 24;
+        const Surface finer = nurbs::gordon(profiles, guides, more);
+        for (const Curve& guide : guides) CHECK(offSurface(guide, finer) < 3e-3);
+    }
+
+    // What is not a network.
+    const Curve one = nurbs::line({0, 0, 0}, {1, 0, 0});
+    const Curve two = nurbs::line({0, 1, 0}, {1, 1, 0});
+    CHECK_THROWS(nurbs::gordon({one}, {nurbs::line({0, 0, 0}, {0, 1, 0}), nurbs::line({1, 0, 0}, {1, 1, 0})}));
+    CHECK_THROWS(nurbs::gordon({one, two}, {nurbs::line({0, 0, 0}, {0, 1, 0}), nurbs::line({1, 0, 1}, {1, 1, 1})}));
+    nurbs::NetworkOptions few;
+    few.samples = 1;
+    CHECK_THROWS(nurbs::gordon({one, two}, {nurbs::line({0, 0, 0}, {0, 1, 0}), nurbs::line({1, 0, 0}, {1, 1, 0})}, few));
+}
+
+TEST(nurbs_offsets_and_extensions) {
+    // ---- offsets
+    // A flat patch moves along its normal.
+    {
+        const Surface plate = nurbs::bilinear({0, 0, 0}, {4, 0, 0}, {0, 3, 0}, {4, 3, 0});
+        const Surface up = nurbs::offset(plate, 0.5);
+        const Vec3 n = plate.normal(0.5, 0.5);
+        for (int i = 0; i <= 4; ++i) {
+            for (int j = 0; j <= 4; ++j) {
+                CHECK_NEAR((up.at(i / 4.0, j / 4.0) - plate.at(i / 4.0, j / 4.0) - n * 0.5).length(), 0.0, 1e-9);
+            }
+        }
+        CHECK_NEAR((nurbs::offset(plate, 0.0).at(0.3, 0.7) - plate.at(0.3, 0.7)).length(), 0.0, 1e-15);
+    }
+    // A cylinder and a sphere become wider or narrower by the distance;
+    // further in than the axis they would fold.
+    {
+        const Surface tube = nurbs::cylinder(kOrigin, kZ, 2.0, 5.0);
+        const Vec3 at = tube.at(0.3, 0.4);
+        const double outwards = dot(tube.normal(0.3, 0.4), Vec3{at.x, at.y, 0.0}) > 0.0 ? 1.0 : -1.0;
+        for (const double d : {0.5, -0.5}) {
+            const Surface shell = nurbs::offset(tube, d);
+            CHECK(!shell.rational());
+            CHECK_NEAR(shell.firstU(), tube.firstU(), 0.0);
+            CHECK_NEAR(shell.lastV(), tube.lastV(), 0.0);
+            double worst = 0.0;
+            for (int i = 0; i <= 40; ++i) {
+                for (int j = 0; j <= 4; ++j) {
+                    const Vec3 p = shell.at(tube.firstU() + (tube.lastU() - tube.firstU()) * i / 40.0,
+                                            tube.firstV() + (tube.lastV() - tube.firstV()) * j / 4.0);
+                    worst = std::max(worst, std::abs(std::hypot(p.x, p.y) - (2.0 + outwards * d)));
+                }
+            }
+            CHECK(worst < 2e-5);
+        }
+        CHECK_THROWS(nurbs::offset(tube, -outwards * 3.0));
+        nurbs::OffsetOptions fine;
+        fine.tolerance = 1e-8;
+        const Vec3 q = nurbs::offset(tube, 0.5, fine).at(0.37, 0.61);
+        CHECK_NEAR(std::hypot(q.x, q.y), 2.0 + outwards * 0.5, 1e-7);
+
+        const Surface ball = nurbs::sphere({1.0, 2.0, 3.0}, 4.0);
+        const Vec3 b = ball.at(0.3, 0.4) - Vec3{1.0, 2.0, 3.0};
+        const double out = dot(ball.normal(0.3, 0.4), b) > 0.0 ? 1.0 : -1.0;
+        const Surface skin = nurbs::offset(ball, out * 0.25);
+        double worst = 0.0;
+        for (int i = 0; i <= 24; ++i) {
+            for (int j = 0; j <= 24; ++j) {  // from pole to pole
+                const Vec3 p = skin.at(ball.firstU() + (ball.lastU() - ball.firstU()) * i / 24.0,
+                                       ball.firstV() + (ball.lastV() - ball.firstV()) * j / 24.0);
+                worst = std::max(worst, std::abs((p - Vec3{1.0, 2.0, 3.0}).length() - 4.25));
+            }
+        }
+        CHECK(worst < 5e-5);
+    }
+    // A free-form surface: every point of the offset is the distance away
+    // from the surface, on the side the normal points to.
+    {
+        std::vector<std::vector<Vec3>> grid;
+        for (int i = 0; i <= 6; ++i) {
+            grid.emplace_back();
+            for (int j = 0; j <= 6; ++j) grid.back().push_back({i * 1.0, j * 1.0, 0.5 * std::sin(i * 0.8) * std::cos(j * 0.6)});
+        }
+        const Surface hills = nurbs::interpolate(grid);
+        for (const double d : {0.3, -0.3}) {
+            const Surface shell = nurbs::offset(hills, d);
+            double worst = 0.0;
+            for (int i = 1; i < 12; ++i) {
+                for (int j = 1; j < 12; ++j) {
+                    const double u = hills.firstU() + (hills.lastU() - hills.firstU()) * i / 12.0;
+                    const double v = hills.firstV() + (hills.lastV() - hills.firstV()) * j / 12.0;
+                    const Vec3 p = shell.at(u, v);
+                    worst = std::max(worst, std::abs(distanceTo(hills, p) - 0.3));
+                    CHECK(dot(p - hills.at(u, v), hills.normal(u, v)) * d > 0.0);
+                }
+            }
+            CHECK(worst < 2e-5);
+        }
+        CHECK_THROWS(nurbs::offset(hills, 0.3, nurbs::OffsetOptions{-1.0}));
+    }
+    // Curves in a plane: a circle grows or shrinks, a line moves sideways.
+    {
+        const Curve ring = nurbs::circle({1.0, 1.0, 0.0}, kZ, 3.0);
+        const Vec3 start = ring.at(ring.first()) - Vec3{1.0, 1.0, 0.0};
+        const double turn = dot(cross(start, ring.tangent(ring.first())), kZ) > 0.0 ? 1.0 : -1.0;  // anticlockwise?
+        for (const double d : {0.5, -1.0}) {
+            const Curve other = nurbs::offset(ring, d, kZ);
+            double worst = 0.0;
+            for (int i = 0; i <= 60; ++i) {
+                const Vec3 p = other.at(other.first() + (other.last() - other.first()) * i / 60.0);
+                worst = std::max(worst, std::abs(std::hypot(p.x - 1.0, p.y - 1.0) - (3.0 + turn * d)));
+                CHECK_NEAR(p.z, 0.0, 1e-12);
+            }
+            CHECK(worst < 1e-5);
+        }
+        CHECK_THROWS(nurbs::offset(ring, -turn * 4.0, kZ));
+        const Curve moved = nurbs::offset(nurbs::line({0, 0, 0}, {4, 0, 0}), 1.0, kZ);
+        CHECK_NEAR((moved.at(moved.first()) - Vec3{0.0, -1.0, 0.0}).length(), 0.0, 1e-12);
+        CHECK_NEAR((moved.at(moved.last()) - Vec3{4.0, -1.0, 0.0}).length(), 0.0, 1e-12);
+        CHECK_THROWS(nurbs::offset(nurbs::line({0, 0, 0}, {0, 0, 4}), 1.0, kZ));
+    }
+
+    // ---- extensions
+    // A polynomial goes on as itself.
+    {
+        const auto cubic = [](double t) { return Vec3{t, t * t, t * t * t - t}; };
+        // (t, t^2, t^3 - t) over 0..1, as a Bezier curve.
+        const Curve piece = nurbs::bezier({{0, 0, 0}, {1.0 / 3.0, 0, -1.0 / 3.0}, {2.0 / 3.0, 1.0 / 3.0, -2.0 / 3.0}, {1, 1, 0}});
+        CHECK_NEAR((piece.at(0.4) - cubic(0.4)).length(), 0.0, 1e-12);
+        const double speed = piece.derivatives(piece.last(), 1)[1].length();
+        const Curve longer = nurbs::extend(piece, 2.0);
+        CHECK(longer.points.size() == piece.points.size());
+        CHECK_NEAR(longer.first(), piece.first(), 0.0);
+        CHECK_NEAR(longer.last(), piece.last() + 2.0 / speed, 1e-12);
+        for (int i = 0; i <= 10; ++i) {
+            const double t = piece.first() + (piece.last() - piece.first()) * i / 10.0;
+            CHECK_NEAR((longer.at(t) - piece.at(t)).length(), 0.0, 1e-12);
+        }
+        // It is a cubic in x: wherever the longer piece is, it is on the curve.
+        for (int i = 0; i <= 10; ++i) {
+            const Vec3 p = longer.at(longer.first() + (longer.last() - longer.first()) * i / 10.0);
+            CHECK_NEAR((p - cubic(p.x)).length(), 0.0, 1e-9);
+        }
+        CHECK(longer.at(longer.last()).x > 1.2);
+        const Curve earlier = nurbs::extend(piece, 1.0, false);
+        CHECK_NEAR(earlier.last(), piece.last(), 1e-12);
+        CHECK(earlier.first() < piece.first());
+        CHECK(earlier.at(earlier.first()).x < -0.1);
+        const Vec3 e = earlier.at(earlier.first());
+        CHECK_NEAR((e - cubic(e.x)).length(), 0.0, 1e-9);
+        CHECK_NEAR((earlier.at(piece.first() + 0.3) - piece.at(piece.first() + 0.3)).length(), 0.0, 1e-9);
+    }
+    // A spline of several spans keeps its old part and its smoothness.
+    {
+        const Curve wavy = nurbs::interpolate({{0, 0, 0}, {1, 1, 0}, {2, -0.5, 0.3}, {3, 0.8, 0.1}, {4, 0, 0}, {5, 0.6, -0.2}});
+        const Curve longer = nurbs::extend(wavy, 1.5);
+        CHECK(longer.points.size() == wavy.points.size());  // the knot put in is taken out again
+        for (int i = 0; i <= 20; ++i) {
+            const double t = wavy.first() + (wavy.last() - wavy.first()) * i / 20.0;
+            CHECK_NEAR((longer.at(t) - wavy.at(t)).length(), 0.0, 1e-9);
+        }
+        const double b = wavy.last();
+        const std::vector<Vec3> before = longer.derivatives(b - 1e-6, 3), after = longer.derivatives(b + 1e-6, 3);
+        CHECK_NEAR((before[3] - after[3]).length(), 0.0, 1e-6 * before[3].length() + 1e-9);
+        CHECK(longer.length() > wavy.length() + 0.5);  // "about": the curve speeds up or slows down
+
+        // Straight on: exactly the length, along the tangent.
+        const Curve straight = nurbs::extend(wavy, 1.5, true, nurbs::Extension::Tangent);
+        const Vec3 end = wavy.at(b), along = wavy.tangent(b);
+        CHECK_NEAR((straight.at(straight.last()) - (end + along * 1.5)).length(), 0.0, 1e-9);
+        CHECK_NEAR(straight.length() - wavy.length(), 1.5, 1e-6);
+        CHECK_NEAR((straight.at(0.5 * (b + straight.last())) - (end + along * 0.75)).length(), 0.0, 1e-9);
+        CHECK_NEAR((straight.tangent(b - 1e-9) - straight.tangent(b + 1e-9)).length(), 0.0, 1e-6);
+        const Curve backwards = nurbs::extend(wavy, 2.0, false, nurbs::Extension::Tangent);
+        CHECK_NEAR((backwards.at(backwards.first()) - (wavy.at(wavy.first()) - wavy.tangent(wavy.first()) * 2.0)).length(), 0.0, 1e-9);
+        CHECK_THROWS(nurbs::extend(wavy, 0.0));
+    }
+    // An arc stays on its circle.
+    {
+        const Curve quarter = nurbs::arc({0, 0, 0}, {2, 0, 0}, {0, 2, 0}, 0.0, kPi / 2.0);
+        const Curve more = nurbs::extend(quarter, 1.0);
+        for (int i = 0; i <= 20; ++i) {
+            const Vec3 p = more.at(more.first() + (more.last() - more.first()) * i / 20.0);
+            CHECK_NEAR(std::hypot(p.x, p.y), 2.0, 1e-9);
+        }
+        CHECK(more.at(more.last()).x < -0.3);
+    }
+    // Surfaces: a cylinder made taller, a free-form sheet made wider on
+    // every side.
+    {
+        const Surface tube = nurbs::cylinder(kOrigin, kZ, 2.0, 5.0);
+        // Which of its parameters runs along the axis.
+        const bool vIsHeight = std::abs(tube.at(tube.firstU(), tube.lastV()).z - tube.at(tube.firstU(), tube.firstV()).z) > 1.0;
+        const nurbs::SurfaceEdge top = vIsHeight ? nurbs::SurfaceEdge::LastV : nurbs::SurfaceEdge::LastU;
+        const nurbs::SurfaceEdge bottom = vIsHeight ? nurbs::SurfaceEdge::FirstV : nurbs::SurfaceEdge::FirstU;
+        for (const nurbs::Extension mode : {nurbs::Extension::Natural, nurbs::Extension::Tangent}) {
+            const Surface taller = nurbs::extend(nurbs::extend(tube, top, 1.5, mode), bottom, 0.5, mode);
+            double low = 1e300, high = -1e300;
+            for (int i = 0; i <= 16; ++i) {
+                for (int j = 0; j <= 16; ++j) {
+                    const Vec3 p = taller.at(taller.firstU() + (taller.lastU() - taller.firstU()) * i / 16.0,
+                                             taller.firstV() + (taller.lastV() - taller.firstV()) * j / 16.0);
+                    CHECK_NEAR(std::hypot(p.x, p.y), 2.0, 1e-9);
+                    low = std::min(low, p.z);
+                    high = std::max(high, p.z);
+                }
+            }
+            CHECK_NEAR(low, -0.5, 1e-9);
+            CHECK_NEAR(high, 6.5, 1e-9);
+        }
+
+        std::vector<std::vector<Vec3>> grid;
+        for (int i = 0; i <= 5; ++i) {
+            grid.emplace_back();
+            for (int j = 0; j <= 5; ++j) grid.back().push_back({i * 1.0, j * 1.0, 0.3 * std::sin(i * 0.7 + j * 0.5)});
+        }
+        const Surface sheet = nurbs::interpolate(grid);
+        Surface wider = sheet;
+        for (const nurbs::SurfaceEdge edge : {nurbs::SurfaceEdge::FirstU, nurbs::SurfaceEdge::LastU,
+                                              nurbs::SurfaceEdge::FirstV, nurbs::SurfaceEdge::LastV}) {
+            wider = nurbs::extend(wider, edge, 0.8);
+        }
+        CHECK(wider.countU == sheet.countU && wider.countV == sheet.countV);
+        CHECK(wider.firstU() < sheet.firstU() && wider.lastU() > sheet.lastU());
+        CHECK(wider.firstV() < sheet.firstV() && wider.lastV() > sheet.lastV());
+        for (int i = 0; i <= 8; ++i) {
+            for (int j = 0; j <= 8; ++j) {
+                const double u = sheet.firstU() + (sheet.lastU() - sheet.firstU()) * i / 8.0;
+                const double v = sheet.firstV() + (sheet.lastV() - sheet.firstV()) * j / 8.0;
+                CHECK_NEAR((wider.at(u, v) - sheet.at(u, v)).length(), 0.0, 1e-9);
+            }
+        }
+        const Vec3 corner = wider.at(wider.firstU(), wider.firstV()), far = wider.at(wider.lastU(), wider.lastV());
+        CHECK(corner.x < -0.5 && corner.y < -0.5 && far.x > 5.5 && far.y > 5.5);
+        // Straight on: the new strip is ruled, and meets the old sheet without a kink.
+        const Surface flatOn = nurbs::extend(sheet, nurbs::SurfaceEdge::LastU, 1.0, nurbs::Extension::Tangent);
+        const double v = 0.5 * (sheet.firstV() + sheet.lastV());
+        const Vec3 a = flatOn.at(sheet.lastU(), v), c = flatOn.at(flatOn.lastU(), v);
+        CHECK_NEAR((flatOn.at(0.5 * (sheet.lastU() + flatOn.lastU()), v) - (a + c) * 0.5).length(), 0.0, 1e-9);
+        CHECK_NEAR((flatOn.normal(sheet.lastU() - 1e-9, v) - flatOn.normal(sheet.lastU() + 1e-9, v)).length(), 0.0, 1e-6);
+        CHECK_NEAR((flatOn.at(sheet.firstU() + 0.3, v) - sheet.at(sheet.firstU() + 0.3, v)).length(), 0.0, 1e-12);
+        CHECK_THROWS(nurbs::extend(sheet, nurbs::SurfaceEdge::LastU, -1.0));
+    }
+}
+
+namespace {
+
+// How well a surface joins another along one of its own edges (v = 0 or
+// v = 1): the largest gap, and the largest angle between the normals.
+struct Joint {
+    double gap = 0.0;
+    double angle = 0.0;
+};
+
+Joint jointOf(const Surface& strip, double v, const Surface& other) {
+    Joint joint;
+    for (int i = 0; i <= 24; ++i) {
+        const double u = strip.firstU() + (strip.lastU() - strip.firstU()) * (0.02 + 0.96 * i / 24.0);
+        const Vec3 p = strip.at(u, v);
+        const std::pair<double, double> uv = other.closestParameters(p);
+        joint.gap = std::max(joint.gap, (other.at(uv.first, uv.second) - p).length());
+        const double cosine = std::abs(dot(strip.normal(u, v), other.normal(uv.first, uv.second)));
+        joint.angle = std::max(joint.angle, std::acos(std::min(1.0, cosine)));
+    }
+    return joint;
+}
+
+// The radius of the circle through three points.
+double radiusThrough(const Vec3& a, const Vec3& b, const Vec3& c) {
+    return (b - a).length() * (c - b).length() * (a - c).length() / (2.0 * cross(b - a, c - a).length());
+}
+
+}  // namespace
+
+TEST(nurbs_blends_and_fillets) {
+    // ---- blends
+    const Surface floor = nurbs::bilinear({0, 0, 0}, {2, 0, 0}, {0, 3, 0}, {2, 3, 0});
+    const Surface ramp = nurbs::bilinear({3, 0, 0.5}, {5, 0, 2.5}, {3, 3, 0.5}, {5, 3, 2.5});
+    {
+        const Surface bridge = nurbs::blend(floor, nurbs::SurfaceEdge::LastU, ramp, nurbs::SurfaceEdge::FirstU);
+        const Joint atFloor = jointOf(bridge, 0.0, floor), atRamp = jointOf(bridge, 1.0, ramp);
+        CHECK_NEAR(atFloor.gap, 0.0, 1e-9);
+        CHECK_NEAR(atRamp.gap, 0.0, 1e-9);
+        CHECK_NEAR(atFloor.angle, 0.0, 1e-7);
+        CHECK_NEAR(atRamp.angle, 0.0, 1e-7);
+        // It leaves the floor going on in x, level, and arrives going up the ramp.
+        const nurbs::SurfacePoint start = bridge.evaluate(0.5, 0.0), end = bridge.evaluate(0.5, 1.0);
+        CHECK_NEAR((start.dv.normalized() - kX).length(), 0.0, 1e-9);
+        CHECK_NEAR((end.dv.normalized() - Vec3{1.0, 0.0, 1.0}.normalized()).length(), 0.0, 1e-9);
+        CHECK_NEAR(bridge.at(0.25, 0.0).y, 0.75, 1e-9);
+        // The second edge given the other way round: the same surface.
+        const Surface again = nurbs::blend(floor, nurbs::SurfaceEdge::LastU, ramp.reversedV(), nurbs::SurfaceEdge::FirstU);
+        for (int i = 0; i <= 4; ++i) {
+            for (int j = 0; j <= 4; ++j) {
+                CHECK_NEAR((bridge.at(i / 4.0, j / 4.0) - again.at(i / 4.0, j / 4.0)).length(), 0.0, 1e-9);
+            }
+        }
+        // More tension, a fuller curve: further along x before it rises.
+        nurbs::BlendOptions full;
+        full.tensionA = 2.0;
+        full.tensionB = 2.0;
+        const Surface fuller = nurbs::blend(floor, nurbs::SurfaceEdge::LastU, ramp, nurbs::SurfaceEdge::FirstU, full);
+        CHECK(fuller.at(0.5, 0.3).z < bridge.at(0.5, 0.3).z);
+        CHECK_NEAR(jointOf(fuller, 1.0, ramp).angle, 0.0, 1e-7);
+        nurbs::BlendOptions none;
+        none.tensionA = 0.0;
+        CHECK_THROWS(nurbs::blend(floor, nurbs::SurfaceEdge::LastU, ramp, nurbs::SurfaceEdge::FirstU, none));
+    }
+    // Between free-form sheets, by other edges.
+    {
+        std::vector<std::vector<Vec3>> left, right;
+        for (int i = 0; i <= 5; ++i) {
+            left.emplace_back();
+            right.emplace_back();
+            for (int j = 0; j <= 5; ++j) {
+                left.back().push_back({i * 1.0, j * 1.0, 0.3 * std::sin(i * 0.7 + j * 0.5)});
+                right.back().push_back({j * 1.0 - 0.3, 7.0 + i * 1.0, 1.0 + 0.2 * std::cos(i * 0.6) * (1.0 + 0.1 * j)});
+            }
+        }
+        const Surface near = nurbs::interpolate(left), far = nurbs::interpolate(right);
+        // The far sheet's u runs away in y, so its near edge is FirstU; the near sheet ends at LastV.
+        const Surface bridge = nurbs::blend(near, nurbs::SurfaceEdge::LastV, far, nurbs::SurfaceEdge::FirstU);
+        const Joint a = jointOf(bridge, 0.0, near), b = jointOf(bridge, 1.0, far);
+        CHECK(a.gap < 2e-5 && b.gap < 2e-5);
+        CHECK(a.angle < 1e-4 && b.angle < 1e-4);
+    }
+    // From the rim of a wide cylinder to the rim of a narrow one above it.
+    {
+        const Surface wide = nurbs::cylinder(kOrigin, kZ, 2.0, 3.0);
+        const Surface narrow = nurbs::cylinder({0.0, 0.0, 5.0}, kZ, 1.0, 2.0);
+        const bool vIsHeight = std::abs(wide.at(wide.firstU(), wide.lastV()).z - wide.at(wide.firstU(), wide.firstV()).z) > 1.0;
+        const Surface neck = nurbs::blend(wide, vIsHeight ? nurbs::SurfaceEdge::LastV : nurbs::SurfaceEdge::LastU,
+                                          narrow, vIsHeight ? nurbs::SurfaceEdge::FirstV : nurbs::SurfaceEdge::FirstU);
+        const Joint a = jointOf(neck, 0.0, wide), b = jointOf(neck, 1.0, narrow);
+        CHECK(a.gap < 2e-5 && b.gap < 2e-5);
+        CHECK(a.angle < 1e-4 && b.angle < 1e-4);
+        for (int i = 0; i <= 12; ++i) {  // round all the way, narrowing evenly
+            const Vec3 p = neck.at(i / 12.0, 0.5);
+            CHECK_NEAR(std::hypot(p.x, p.y), 1.5, 1e-4);
+            CHECK_NEAR(p.z, 4.0, 1e-4);
+        }
+    }
+
+    // ---- fillets
+    // A floor and a wall: a quarter of a cylinder in the corner.
+    {
+        const Surface ground = nurbs::bilinear({-4, 0, 0}, {4, 0, 0}, {-4, 5, 0}, {4, 5, 0});  // normal +z
+        const Surface wall = nurbs::bilinear({0, -1, -3}, {0, 6, -3}, {0, -1, 3}, {0, 6, 3});  // normal +x
+        CHECK_NEAR((ground.normal(0.5, 0.5) - kZ).length(), 0.0, 1e-12);
+        CHECK_NEAR((wall.normal(0.5, 0.5) - kX).length(), 0.0, 1e-12);
+        for (const bool below : {false, true}) {
+            nurbs::FilletOptions options;
+            options.flipA = below;
+            const std::vector<nurbs::Fillet> made = nurbs::fillet(ground, wall, 1.0, options);
+            CHECK(made.size() == 1 && !made.front().closed);
+            const nurbs::Fillet& f = made.front();
+            const double side = below ? -1.0 : 1.0;
+            for (int i = 0; i <= 10; ++i) {
+                for (int j = 0; j <= 10; ++j) {
+                    const Vec3 p = f.surface.at(i / 10.0, j / 10.0);
+                    CHECK_NEAR(std::hypot(p.x - 1.0, p.z - side), 1.0, 1e-6);
+                    CHECK(p.x >= -1e-6 && p.x <= 1.0 + 1e-6 && p.z * side >= -1e-6);
+                }
+            }
+            for (const Vec3& p : f.onA) CHECK_NEAR((Vec3{p.x, 0.0, p.z} - Vec3{1.0, 0.0, 0.0}).length(), 0.0, 1e-6);
+            for (const Vec3& p : f.onB) CHECK_NEAR((Vec3{p.x, 0.0, p.z} - Vec3{0.0, 0.0, side}).length(), 0.0, 1e-6);
+            CHECK(jointOf(f.surface, 0.0, ground).angle < 1e-5);
+            CHECK(jointOf(f.surface, 1.0, wall).angle < 1e-5);
+            // The line of contact cuts the floor in two.
+            const std::vector<nurbs::TrimmedSurface> parts = nurbs::split(ground, {f.uvA});
+            CHECK(parts.size() == 2);
+            if (parts.size() == 2) {
+                CHECK_NEAR(std::min(parts[0].area(), parts[1].area()), 15.0, 1e-4);
+                CHECK_NEAR(std::max(parts[0].area(), parts[1].area()), 25.0, 1e-4);
+            }
+        }
+        CHECK_THROWS(nurbs::fillet(ground, wall, 0.0));
+        // A wall too far away for the ball to touch both.
+        const Surface away = nurbs::bilinear({0, 20, -3}, {0, 26, -3}, {0, 20, 3}, {0, 26, 3});
+        CHECK(nurbs::fillet(ground, away, 1.0).empty());
+    }
+    // A post standing on a plate: part of a torus round its foot.
+    {
+        const Surface plate = nurbs::bilinear({-5, -5, 0}, {5, -5, 0}, {-5, 5, 0}, {5, 5, 0});
+        const Surface post = nurbs::cylinder({0.0, 0.0, -1.0}, kZ, 2.0, 5.0);
+        const Vec3 at = post.at(0.3, 0.4);
+        nurbs::FilletOptions options;
+        options.flipB = dot(post.normal(0.3, 0.4), Vec3{at.x, at.y, 0.0}) < 0.0;  // the ball outside the post
+        const std::vector<nurbs::Fillet> made = nurbs::fillet(plate, post, 0.5, options);
+        CHECK(made.size() == 1 && made.front().closed);
+        const nurbs::Fillet& f = made.front();
+        double worst = 0.0;
+        for (int i = 0; i <= 48; ++i) {
+            for (int j = 0; j <= 6; ++j) {
+                const Vec3 p = f.surface.at(i / 48.0, j / 6.0);
+                worst = std::max(worst, std::abs(std::hypot(std::hypot(p.x, p.y) - 2.5, p.z - 0.5) - 0.5));
+            }
+        }
+        CHECK(worst < 3e-4);
+        for (const Vec3& p : f.onA) CHECK_NEAR(std::hypot(p.x, p.y), 2.5, 1e-4);
+        for (const Vec3& p : f.onB) CHECK_NEAR(p.z, 0.5, 1e-4);
+        // What the plate loses under the post and its fillet.
+        const std::vector<nurbs::TrimmedSurface> parts = nurbs::split(plate, {f.uvA});
+        CHECK(parts.size() == 2);
+        if (parts.size() == 2) CHECK_NEAR(std::min(parts[0].area(), parts[1].area()), kPi * 2.5 * 2.5, 2e-3);
+    }
+    // Two free-form surfaces: the fillet lies on both along its edges,
+    // tangent to them, and is round across with the radius.
+    {
+        std::vector<std::vector<Vec3>> grid;
+        for (int i = 0; i <= 6; ++i) {
+            grid.emplace_back();
+            for (int j = 0; j <= 6; ++j) grid.back().push_back({i * 1.0, j * 1.0, 0.3 * std::sin(i * 0.8) * std::cos(j * 0.6)});
+        }
+        const Surface hills = nurbs::interpolate(grid);
+        std::vector<std::vector<Vec3>> other;
+        for (int i = 0; i <= 4; ++i) {
+            other.emplace_back();
+            for (int j = 0; j <= 4; ++j) {
+                other.back().push_back({3.0 + 0.2 * std::sin(j * 0.9) + 0.25 * (i - 2), -1.0 + j * 2.0, -2.0 + i * 1.0});
+            }
+        }
+        const Surface fin = nurbs::interpolate(other);  // stands across the hills, leaning
+        const std::vector<nurbs::Fillet> made = nurbs::fillet(hills, fin, 0.4);
+        CHECK(made.size() == 1);
+        if (made.size() == 1) {
+            const nurbs::Fillet& f = made.front();
+            const Joint a = jointOf(f.surface, 0.0, hills), b = jointOf(f.surface, 1.0, fin);
+            CHECK(a.gap < 2e-4 && b.gap < 2e-4);
+            CHECK(a.angle < 2e-3 && b.angle < 2e-3);
+            for (int i = 1; i < 10; ++i) {
+                const double u = i / 10.0;
+                CHECK_NEAR(radiusThrough(f.surface.at(u, 0.0), f.surface.at(u, 0.5), f.surface.at(u, 1.0)), 0.4, 2e-3);
+                CHECK_NEAR(radiusThrough(f.surface.at(u, 0.2), f.surface.at(u, 0.6), f.surface.at(u, 0.9)), 0.4, 2e-3);
+            }
+            CHECK(f.onA.size() == f.uvA.size() && f.onB.size() == f.uvB.size() && f.onA.size() >= 2);
+        }
+    }
+}
+
+TEST(nurbs_shells) {
+    nurbs::SectionOptions loose;
+    loose.tolerance = 1e-4;
+
+    // Six plates: a box, whichever way round the plates were given.
+    {
+        const Vec3 c[8] = {{0, 0, 0}, {4, 0, 0}, {0, 3, 0}, {4, 3, 0}, {0, 0, 2}, {4, 0, 2}, {0, 3, 2}, {4, 3, 2}};
+        std::vector<nurbs::TrimmedSurface> plates;
+        const int sides[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 4, 5}, {2, 3, 6, 7}, {0, 2, 4, 6}, {1, 3, 5, 7}};
+        for (const auto& q : sides) plates.push_back(nurbs::trimmed(nurbs::bilinear(c[q[0]], c[q[1]], c[q[2]], c[q[3]])));
+        const nurbs::Shell box = nurbs::sew(plates);
+        CHECK(box.closed());
+        CHECK_NEAR(box.volume(), 24.0, 1e-9);
+        CHECK_NEAR(box.area(), 52.0, 1e-9);
+        const cad::TriMesh mesh = box.tessellate(3, 3);
+        CHECK(mesh.isWatertight());
+        const MeshSum sum = sumOf(mesh);
+        CHECK(sum.rim == 0 && sum.crowded == 0);
+        CHECK_NEAR(sum.area, 52.0, 1e-9);
+        // Opposite plates were given facing the same way: one of each pair is turned.
+        CHECK(box.reversed[0] != box.reversed[1] && box.reversed[2] != box.reversed[3] && box.reversed[4] != box.reversed[5]);
+        // Without its lid it is open, and holds nothing.
+        plates.pop_back();
+        const nurbs::Shell open = nurbs::sew(plates);
+        CHECK(!open.closed() && open.openEdges > 0);
+        CHECK_THROWS(open.volume());
+        CHECK_NEAR(open.area(), 46.0, 1e-9);
+        CHECK(!open.tessellate(2, 2).isWatertight());
+    }
+
+    // A whole sphere closes on itself along its seam and at its poles.
+    {
+        const nurbs::Shell ball = nurbs::sew({nurbs::trimmed(nurbs::sphere({1.0, 2.0, 3.0}, 2.0))});
+        CHECK(ball.closed());
+        CHECK_NEAR(ball.volume(), 4.0 / 3.0 * kPi * 8.0, 1e-3);
+        CHECK_NEAR(ball.area(), 4.0 * kPi * 4.0, 1e-3);
+        const cad::TriMesh mesh = ball.tessellate(8, 8);
+        CHECK(mesh.isWatertight());
+        for (const Vec3& p : mesh.vertices) CHECK_NEAR((p - Vec3{1.0, 2.0, 3.0}).length(), 2.0, 1e-9);
+    }
+
+    // A can: the stretch of a tube between two plates, and the two discs
+    // the tube cuts out of them.
+    {
+        const Surface tube = nurbs::cylinder({0.3, 0.2, -1.0}, kZ, 2.0, 7.0);
+        const Surface lower = nurbs::bilinear({-4, -4, 0}, {4, -4, 0}, {-4, 4, 0}, {4, 4, 0});
+        const Surface upper = nurbs::bilinear({-4, -4, 5}, {4, -4, 5}, {-4, 4, 5}, {4, 4, 5});
+        const std::vector<nurbs::IntersectionCurve> atLower = nurbs::intersect(tube, lower, loose);
+        const std::vector<nurbs::IntersectionCurve> atUpper = nurbs::intersect(tube, upper, loose);
+        std::vector<nurbs::UvPath> cuts = nurbs::cutsOf(tube, atLower);
+        for (const nurbs::UvPath& cut : nurbs::cutsOf(tube, atUpper)) cuts.push_back(cut);
+        std::vector<nurbs::TrimmedSurface> faces;
+        for (const nurbs::TrimmedSurface& piece : nurbs::split(tube, cuts)) {
+            const Vec3 p = piece.tessellate(2, 2).vertices.front();
+            bool between = true;
+            for (const Vec3& v : piece.tessellate(2, 2).vertices) between = between && v.z > -1e-6 && v.z < 5.0 + 1e-6;
+            (void)p;
+            if (between) faces.push_back(piece);
+        }
+        CHECK(faces.size() == 1);
+        for (const auto& plateAndCurves : {std::make_pair(&lower, &atLower), std::make_pair(&upper, &atUpper)}) {
+            for (const nurbs::TrimmedSurface& piece : nurbs::split(*plateAndCurves.first, *plateAndCurves.second, false)) {
+                if (piece.holes.empty()) faces.push_back(piece);
+            }
+        }
+        CHECK(faces.size() == 3);
+        const nurbs::Shell can = nurbs::sew(faces);
+        CHECK(can.closed());
+        CHECK_NEAR(can.volume(), kPi * 4.0 * 5.0, 5e-3);
+        CHECK_NEAR(can.area(), 2.0 * kPi * 4.0 + 2.0 * kPi * 2.0 * 5.0, 5e-3);
+        const cad::TriMesh mesh = can.tessellate(6, 6);
+        CHECK(mesh.isWatertight());
+        CHECK_NEAR(sumOf(mesh).area, can.area(), 0.2);
+        // Out is out: the discs face down and up.
+        for (std::size_t f = 0; f < can.faces.size(); ++f) {
+            const nurbs::TrimmedSurface& face = can.faces[f];
+            if (face.surface.degreeU != 1) continue;
+            const Vec3 n = face.surface.normal(0.5, 0.5) * (can.reversed[f] ? -1.0 : 1.0);
+            const double z = face.surface.at(0.5, 0.5).z;
+            CHECK_NEAR(n.z, z > 2.5 ? 1.0 : -1.0, 1e-12);
+        }
+    }
+
+    // A lens: what two spheres have in common, each cut by the other. The
+    // caps lie over the seams of the spheres, so they come in halves.
+    {
+        const Surface one = nurbs::sphere(kOrigin, 5.0);
+        const Surface two = nurbs::sphere({6.0, 0.3, 0.2}, 5.0);
+        const Vec3 centreTwo{6.0, 0.3, 0.2};
+        const std::vector<nurbs::IntersectionCurve> curves = nurbs::intersect(one, two, loose);
+        std::vector<nurbs::TrimmedSurface> faces;
+        for (const nurbs::TrimmedSurface& piece : nurbs::split(one, curves)) {
+            bool inside = true;
+            for (const Vec3& v : piece.tessellate(2, 2).vertices) inside = inside && (v - centreTwo).length() < 5.0 + 1e-3;
+            if (inside) faces.push_back(piece);
+        }
+        for (const nurbs::TrimmedSurface& piece : nurbs::split(two, curves, false)) {
+            bool inside = true;
+            for (const Vec3& v : piece.tessellate(2, 2).vertices) inside = inside && v.length() < 5.0 + 1e-3;
+            if (inside) faces.push_back(piece);
+        }
+        CHECK(faces.size() >= 2);
+        const nurbs::Shell lens = nurbs::sew(faces);
+        CHECK(lens.closed());
+        const double apart = centreTwo.length();
+        const double h = 5.0 - apart / 2.0;
+        CHECK_NEAR(lens.volume(), 2.0 * kPi * h * h * (15.0 - h) / 3.0, 2e-2);
+        CHECK_NEAR(lens.area(), 2.0 * 2.0 * kPi * 5.0 * h, 2e-2);
+        CHECK(lens.tessellate(6, 6).isWatertight());
+    }
+    CHECK_THROWS(nurbs::sew({}));
+}
+
+namespace {
+
+int countOf(const std::string& text, const std::string& word) {
+    int n = 0;
+    for (std::size_t at = text.find(word); at != std::string::npos; at = text.find(word, at + word.size())) ++n;
+    return n;
+}
+
+// How often each edge of a shell is gone along and against, with the faces
+// that are turned over counted the other way.
+bool everyEdgeBothWays(const nurbs::Shell& shell, const nurbs::ShellTopology& topology) {
+    std::vector<int> along(topology.edges.size(), 0), against(topology.edges.size(), 0);
+    for (std::size_t f = 0; f < topology.faces.size(); ++f) {
+        for (const nurbs::ShellLoop& loop : topology.faces[f]) {
+            for (const std::pair<int, bool>& use : loop.edges) {
+                ((use.second != static_cast<bool>(shell.reversed[f])) ? along : against)[static_cast<std::size_t>(use.first)] += 1;
+            }
+        }
+    }
+    for (std::size_t e = 0; e < topology.edges.size(); ++e) {
+        if (along[e] != 1 || against[e] != 1) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST(nurbs_shell_topology_and_step) {
+    nurbs::SectionOptions loose;
+    loose.tolerance = 1e-4;
+    // A box: eight corners, twelve edges, six faces of four edges each.
+    const Vec3 c[8] = {{0, 0, 0}, {4, 0, 0}, {0, 3, 0}, {4, 3, 0}, {0, 0, 2}, {4, 0, 2}, {0, 3, 2}, {4, 3, 2}};
+    const int sides[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 4, 5}, {2, 3, 6, 7}, {0, 2, 4, 6}, {1, 3, 5, 7}};
+    std::vector<nurbs::TrimmedSurface> plates;
+    for (const auto& q : sides) plates.push_back(nurbs::trimmed(nurbs::bilinear(c[q[0]], c[q[1]], c[q[2]], c[q[3]])));
+    const nurbs::Shell box = nurbs::sew(plates);
+    {
+        const nurbs::ShellTopology t = box.topology();
+        CHECK(t.vertices.size() == 8 && t.edges.size() == 12 && t.faces.size() == 6);
+        for (const auto& loops : t.faces) CHECK(loops.size() == 1 && loops.front().edges.size() == 4);
+        CHECK(everyEdgeBothWays(box, t));
+        for (const nurbs::ShellEdge& edge : t.edges) {
+            CHECK_NEAR((edge.points.front() - t.vertices[static_cast<std::size_t>(edge.start)]).length(), 0.0, 1e-12);
+            CHECK_NEAR((edge.points.back() - t.vertices[static_cast<std::size_t>(edge.end)]).length(), 0.0, 1e-12);
+            const Vec3 d = edge.points.back() - edge.points.front();
+            CHECK(std::abs(d.length() - 4.0) < 1e-9 || std::abs(d.length() - 3.0) < 1e-9 || std::abs(d.length() - 2.0) < 1e-9);
+        }
+        const std::string text = nurbs::stepText(box);
+        CHECK(countOf(text, "MANIFOLD_SOLID_BREP(") == 1 && countOf(text, "CLOSED_SHELL(") == 1);
+        CHECK(countOf(text, "ADVANCED_FACE(") == 6 && countOf(text, "EDGE_CURVE(") == 12);
+        CHECK(countOf(text, "ORIENTED_EDGE(") == 24 && countOf(text, "VERTEX_POINT(") == 8);
+        CHECK(countOf(text, "FACE_OUTER_BOUND(") == 6 && countOf(text, "FACE_BOUND(") == 0);
+        // The surfaces and edge curves come back out of the file.
+        const nurbs::Geometry back = nurbs::parseStep(text);
+        CHECK(back.surfaces.size() == 6 && back.curves.size() == 12);
+        // And the solid reads as a B-Rep body.
+        const std::vector<cad::brep::Body> bodies = cad::brep::parseStep(text);
+        CHECK(bodies.size() == 1);
+        if (bodies.size() == 1) {
+            CHECK(bodies.front().faces.size() == 6 && bodies.front().edges.size() == 12 && bodies.front().vertices.size() == 8);
+        }
+    }
+    // A whole sphere: one face, one edge (its seam, used both ways), the two poles.
+    {
+        const nurbs::Shell ball = nurbs::sew({nurbs::trimmed(nurbs::sphere(kOrigin, 2.0))});
+        const nurbs::ShellTopology t = ball.topology();
+        CHECK(t.vertices.size() == 2 && t.edges.size() == 1 && t.faces.size() == 1);
+        CHECK(t.faces.front().size() == 1 && t.faces.front().front().edges.size() == 2);
+        CHECK(everyEdgeBothWays(ball, t));
+        CHECK_NEAR(std::abs(t.vertices[0].z), 2.0, 1e-9);
+        CHECK_NEAR(std::abs(t.vertices[1].z), 2.0, 1e-9);
+        const std::string text = nurbs::stepText(ball);
+        CHECK(countOf(text, "RATIONAL_B_SPLINE_SURFACE(") == 1 && countOf(text, "ORIENTED_EDGE(") == 2);
+    }
+    // A can and what is left of the plate it was cut out of.
+    {
+        const Surface tube = nurbs::cylinder({0.3, 0.2, -1.0}, kZ, 2.0, 7.0);
+        const Surface lower = nurbs::bilinear({-4, -4, 0}, {4, -4, 0}, {-4, 4, 0}, {4, 4, 0});
+        const Surface upper = nurbs::bilinear({-4, -4, 5}, {4, -4, 5}, {-4, 4, 5}, {4, 4, 5});
+        const std::vector<nurbs::IntersectionCurve> atLower = nurbs::intersect(tube, lower, loose);
+        const std::vector<nurbs::IntersectionCurve> atUpper = nurbs::intersect(tube, upper, loose);
+        std::vector<nurbs::UvPath> cuts = nurbs::cutsOf(tube, atLower);
+        for (const nurbs::UvPath& cut : nurbs::cutsOf(tube, atUpper)) cuts.push_back(cut);
+        std::vector<nurbs::TrimmedSurface> faces, holed;
+        for (const nurbs::TrimmedSurface& piece : nurbs::split(tube, cuts)) {
+            bool between = true;
+            for (const Vec3& v : piece.tessellate(2, 2).vertices) between = between && v.z > -1e-6 && v.z < 5.0 + 1e-6;
+            if (between) faces.push_back(piece);
+        }
+        for (const nurbs::TrimmedSurface& piece : nurbs::split(lower, atLower, false)) (piece.holes.empty() ? faces : holed).push_back(piece);
+        for (const nurbs::TrimmedSurface& piece : nurbs::split(upper, atUpper, false)) {
+            if (piece.holes.empty()) faces.push_back(piece);
+        }
+        const nurbs::Shell can = nurbs::sew(faces);
+        const nurbs::ShellTopology t = can.topology();
+        // Two circles and the seam between them; the circles end where the seam meets them.
+        CHECK(t.vertices.size() == 2 && t.edges.size() == 3 && t.faces.size() == 3);
+        CHECK(everyEdgeBothWays(can, t));
+        const std::string text = nurbs::stepText(can);
+        CHECK(countOf(text, "MANIFOLD_SOLID_BREP(") == 1 && countOf(text, "ADVANCED_FACE(") == 3);
+        CHECK(countOf(text, "EDGE_CURVE(") == 3 && countOf(text, "ORIENTED_EDGE(") == 6);
+
+        // Open: a surface model; the square outside has four edges for its four corners.
+        CHECK(holed.size() == 1);
+        const nurbs::Shell rest = nurbs::sew(holed);
+        const nurbs::ShellTopology open = rest.topology();
+        CHECK(!rest.closed());
+        CHECK(open.vertices.size() == 5 && open.edges.size() == 5);
+        CHECK(open.faces.front().size() == 2 && open.faces.front()[0].edges.size() == 4 && open.faces.front()[1].edges.size() == 1);
+        const std::string openText = nurbs::stepText(rest);
+        CHECK(countOf(openText, "SHELL_BASED_SURFACE_MODEL(") == 1 && countOf(openText, "OPEN_SHELL(") == 1);
+        CHECK(countOf(openText, "MANIFOLD_SOLID_BREP(") == 0);
+        CHECK(countOf(openText, "FACE_OUTER_BOUND(") == 1 && countOf(openText, "FACE_BOUND(") == 1);
+    }
+}
+
+namespace {
+
+nurbs::Shell boxShell(const Vec3& o, const Vec3& d) {
+    const Vec3 c[8] = {o, o + Vec3{d.x, 0, 0}, o + Vec3{0, d.y, 0}, o + Vec3{d.x, d.y, 0},
+                       o + Vec3{0, 0, d.z}, o + Vec3{d.x, 0, d.z}, o + Vec3{0, d.y, d.z}, o + d};
+    const int sides[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 4, 5}, {2, 3, 6, 7}, {0, 2, 4, 6}, {1, 3, 5, 7}};
+    std::vector<nurbs::TrimmedSurface> plates;
+    for (const auto& q : sides) plates.push_back(nurbs::trimmed(nurbs::bilinear(c[q[0]], c[q[1]], c[q[2]], c[q[3]])));
+    return nurbs::sew(plates);
+}
+
+nurbs::Shell ballShell(const Vec3& centre, double radius) {
+    return nurbs::sew({nurbs::trimmed(nurbs::sphere(centre, radius))});
+}
+
+// An upright rod: a tube with a flat disc on either end.
+nurbs::Shell rodShell(const Vec3& base, double r, double h) {
+    std::vector<nurbs::TrimmedSurface> faces{nurbs::trimmed(nurbs::cylinder(base, kZ, r, h))};
+    const Surface longer = nurbs::cylinder(base - kZ, kZ, r, h + 2.0);
+    nurbs::SectionOptions fine;
+    fine.tolerance = 1e-5 * r;
+    for (const double z : {0.0, h}) {
+        const Vec3 c = base + Vec3{0.013 * r, 0.007 * r, z};
+        const Surface plate = nurbs::bilinear(c + Vec3{-2 * r, -2 * r, 0}, c + Vec3{2 * r, -2 * r, 0},
+                                              c + Vec3{-2 * r, 2 * r, 0}, c + Vec3{2 * r, 2 * r, 0});
+        for (const nurbs::TrimmedSurface& piece : nurbs::split(plate, nurbs::intersect(longer, plate, fine), false)) {
+            if (piece.holes.empty()) faces.push_back(piece);
+        }
+    }
+    return nurbs::sew(faces);
+}
+
+// Whether every edge of a mesh is gone along once each way.
+bool watertight(const TriMesh& mesh) {
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> balance;
+    for (const auto& t : mesh.triangles) {
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::uint32_t a = t[k], b = t[(k + 1) % 3];
+            balance[{std::min(a, b), std::max(a, b)}] += a < b ? 1 : -1;
+        }
+    }
+    for (const auto& entry : balance) {
+        if (entry.second != 0) return false;
+    }
+    return !mesh.triangles.empty();
+}
+
+// A closed result with the volume it should have.
+void checkSolid(const nurbs::Shell& shell, double volume, double relative) {
+    CHECK(!shell.faces.empty() && shell.closed());
+    if (shell.faces.empty() || !shell.closed()) return;
+    CHECK_NEAR(shell.volume(), volume, relative * volume);
+    CHECK(watertight(shell.tessellate(2, 2)));
+}
+
+}  // namespace
+
+TEST(nurbs_shell_booleans) {
+    // Two boxes, one shifted against the other: all three exact.
+    {
+        const nurbs::Shell a = boxShell({0, 0, 0}, {4, 3, 2}), b = boxShell({1.3, 1.1, 0.7}, {4, 3, 2});
+        const double both = 2.7 * 1.9 * 1.3;
+        const nurbs::Shell all = nurbs::unite(a, b), shared = nurbs::common(a, b), rest = nurbs::subtract(a, b);
+        checkSolid(all, 48.0 - both, 1e-9);
+        checkSolid(shared, both, 1e-9);
+        checkSolid(rest, 24.0 - both, 1e-9);
+        CHECK(all.faces.size() == 12 && shared.faces.size() == 6 && rest.faces.size() == 9);
+        CHECK_NEAR(shared.area(), 2.0 * (2.7 * 1.9 + 1.9 * 1.3 + 2.7 * 1.3), 1e-9);
+        CHECK_NEAR(rest.area(), 52.0, 1e-9);  // what the notch takes away it gives back
+        CHECK(rest.contains({0.5, 0.5, 0.5}) && !rest.contains({2.0, 2.0, 1.5}) && !rest.contains({9, 9, 9}));
+    }
+    // A ball through the top of a block: caps of a sphere.
+    {
+        const nurbs::Shell a = boxShell({-3, -3, -3}, {6, 6, 3.4}), b = ballShell({0.1, 0.2, 0}, 2.0);
+        const double h = 2.0 - 0.4, cap = kPi * h * h * (6.0 - h) / 3.0, whole = 4.0 * kPi * 8.0 / 3.0;
+        checkSolid(nurbs::unite(a, b), 122.4 + cap, 1e-4);
+        checkSolid(nurbs::common(a, b), whole - cap, 1e-4);
+        checkSolid(nurbs::subtract(a, b), 122.4 - (whole - cap), 1e-4);
+        const nurbs::Shell dome = nurbs::subtract(b, a);
+        checkSolid(dome, cap, 1e-4);
+        CHECK(dome.faces.size() == 2);
+        CHECK_NEAR(dome.area(), 2.0 * kPi * 2.0 * h + kPi * (4.0 - 0.16), 1e-3 * dome.area());
+    }
+    // Two balls.
+    {
+        const nurbs::Shell a = ballShell(kOrigin, 5.0), b = ballShell({6.0, 0.3, 0.2}, 5.0);
+        const double d = std::sqrt(36.0 + 0.09 + 0.04), h = 5.0 - d / 2.0;
+        const double lens = 2.0 * kPi * h * h * (15.0 - h) / 3.0, whole = 4.0 * kPi * 125.0 / 3.0;
+        checkSolid(nurbs::unite(a, b), 2.0 * whole - lens, 1e-4);
+        checkSolid(nurbs::common(a, b), lens, 2e-4);
+        checkSolid(nurbs::subtract(a, b), whole - lens, 1e-4);
+    }
+    // One wholly inside the other: a cavity, the inner one, the outer one.
+    {
+        const nurbs::Shell a = boxShell({-3, -3, -3}, {6, 6, 6}), b = ballShell({0.1, 0.2, 0.3}, 2.0);
+        const double whole = 4.0 * kPi * 8.0 / 3.0;
+        const nurbs::Shell hollow = nurbs::subtract(a, b);
+        checkSolid(hollow, 216.0 - whole, 1e-4);
+        CHECK(hollow.contains({2.8, 0, 0}) && !hollow.contains({0.1, 0.2, 0.3}) && !hollow.contains({9, 0, 0}));
+        const std::vector<nurbs::Shell> parts = hollow.parts();
+        CHECK(parts.size() == 2);
+        if (parts.size() == 2) {
+            CHECK_NEAR(std::max(parts[0].volume(), parts[1].volume()), 216.0, 1e-9);
+            CHECK_NEAR(std::min(parts[0].volume(), parts[1].volume()), -whole, 1e-4 * whole);
+        }
+        const std::string text = nurbs::stepText(hollow);
+        CHECK(countOf(text, "BREP_WITH_VOIDS(") == 1 && countOf(text, "ORIENTED_CLOSED_SHELL(") == 1);
+        CHECK(countOf(text, "CLOSED_SHELL(") == 3 && countOf(text, "MANIFOLD_SOLID_BREP(") == 0);
+        checkSolid(nurbs::common(a, b), whole, 1e-4);
+        checkSolid(nurbs::unite(a, b), 216.0, 1e-9);
+    }
+    // Apart: nothing in common, nothing taken away.
+    {
+        const nurbs::Shell a = boxShell({0, 0, 0}, {1, 1, 1}), b = ballShell({5, 5, 5}, 1.0);
+        const nurbs::Shell none = nurbs::common(a, b);
+        CHECK(none.faces.empty());
+        CHECK_NEAR(none.volume(), 0.0, 1e-300);
+        checkSolid(nurbs::subtract(a, b), 1.0, 1e-9);
+        const nurbs::Shell two = nurbs::unite(a, b);
+        CHECK(two.parts().size() == 2);
+        CHECK(countOf(nurbs::stepText(two), "MANIFOLD_SOLID_BREP(") == 2);
+    }
+    // One after another on the same block: a hole drilled through, a corner
+    // taken off, a ball put over another corner, a slot across the hole.
+    {
+        const nurbs::Shell block = boxShell({-4, -3, 0}, {8, 6, 3});
+        const nurbs::Shell drill = rodShell({0.3, 0.2, -1.0}, 1.0, 5.0);
+        checkSolid(drill, 5.0 * kPi, 1e-4);
+        const nurbs::Shell drilled = nurbs::subtract(block, drill);
+        checkSolid(drilled, 144.0 - 3.0 * kPi, 1e-4);
+        CHECK(drilled.faces.size() == 7);
+        CHECK(!drilled.contains({0.3, 0.2, 1.5}) && drilled.contains({-3, 0, 1.5}));
+        checkSolid(nurbs::common(block, drill), 3.0 * kPi, 2e-4);
+        checkSolid(nurbs::unite(block, drill), 144.0 + 2.0 * kPi, 1e-4);
+        const nurbs::Shell notched = nurbs::subtract(drilled, boxShell({2.5, 1.5, 1.2}, {5, 5, 5}));
+        checkSolid(notched, 144.0 - 3.0 * kPi - 1.5 * 1.5 * 1.8, 1e-4);
+        // The ball's lowest point is close to two faces of the block, where
+        // lines straight in its parameters are far from straight.
+        const nurbs::Shell lumpy = nurbs::unite(notched, ballShell({-3.9, -2.8, 2.9}, 1.5));
+        CHECK(lumpy.closed() && lumpy.faces.size() == 11);
+        const nurbs::Shell slotted = nurbs::subtract(lumpy, boxShell({-5, -0.3, 1.0}, {10, 0.9, 1.0}));
+        // The slot takes its own volume less the part of the hole it crosses.
+        const auto segment = [](double y) { return y * std::sqrt(1.0 - y * y) + std::asin(y); };
+        const double slot = 8.0 * 0.9 - (segment(0.4) - segment(-0.5));
+        CHECK(slotted.closed() && slotted.parts().size() == 1);
+        if (lumpy.closed() && slotted.closed()) {
+            CHECK_NEAR(lumpy.volume() - slotted.volume(), slot, 1e-3 * slot);
+            CHECK(watertight(slotted.tessellate(2, 2)));
+        }
+        // Sawn in two.
+        const nurbs::Shell sawn = nurbs::subtract(drilled, boxShell({2.0, -4, -1}, {0.5, 8, 5}));
+        checkSolid(sawn, 144.0 - 3.0 * kPi - 9.0, 1e-4);
+        CHECK(sawn.parts().size() == 2);
+    }
+    // Both sides of a cut at once.
+    {
+        const nurbs::Shell block = boxShell({-3, -3, -3}, {6, 6, 3.4}), ball = ballShell({0.1, 0.2, 0}, 2.0);
+        const nurbs::Carved carved = nurbs::carve(block, ball);
+        checkSolid(carved.rest, nurbs::subtract(block, ball).volume(), 1e-12);
+        checkSolid(carved.piece, nurbs::common(block, ball).volume(), 1e-12);
+        CHECK_NEAR(carved.rest.volume() + carved.piece.volume(), 122.4, 1e-4 * 122.4);
+    }
+    // Only closed shells.
+    {
+        std::vector<nurbs::TrimmedSurface> plates = boxShell({0, 0, 0}, {1, 1, 1}).faces;
+        plates.pop_back();
+        CHECK_THROWS(nurbs::unite(nurbs::sew(plates), ballShell({0.5, 0.5, 0.5}, 0.8)));
+    }
+}
+
+TEST(nurbs_booleans_with_faces_in_one_plane) {
+    // Two pockets of the same depth, one after the other: the floor of the
+    // second lies in the plane of the floor of the first, clear of it.
+    // Faces in one plane that do not reach each other do not cut each other.
+    const nurbs::Shell block = boxShell({0, 0, 0}, {10, 6, 4});
+    const nurbs::Shell first = boxShell({1.03, 1.07, 2.5}, {3, 3.5, 3});
+    const nurbs::Shell second = boxShell({5.51, 1.21, 2.5}, {3.2, 3.1, 3});
+    const nurbs::Shell once = nurbs::subtract(block, first);
+    CHECK(once.closed());
+    CHECK_NEAR(once.volume(), 240.0 - 3 * 3.5 * 1.5, 1e-6);
+    const nurbs::Shell twice = nurbs::subtract(once, second);
+    CHECK(twice.closed());
+    CHECK_NEAR(twice.volume(), 240.0 - 3 * 3.5 * 1.5 - 3.2 * 3.1 * 1.5, 1e-6);
+    CHECK(watertight(twice.tessellate(4, 4)));
+    // Where the faces in one plane do overlap the case is still refused.
+    CHECK_THROWS(nurbs::subtract(once, boxShell({3.0, 2.0, 2.5}, {3, 2, 3})));
+}
+
+TEST(nurbs_booleans_with_cutters_of_one_length) {
+    // Two round holes drilled through a block by cutters of the same
+    // length. The wall the first leaves in the block is part of a surface
+    // that ends in the planes of the second cutter's ends, far outside the
+    // block: the face itself comes nowhere near them.
+    const nurbs::Shell block = boxShell({0, 0, 0}, {10, 2, 4});
+    const auto drill = [](double x, double z, double r) {
+        return nurbs::prism(nurbs::circle({x, -3, z}, {0, 1, 0}, r), Vec3{0, 8, 0}).rotated({x, 0, z}, {0, 1, 0}, 0.3);
+    };
+    const nurbs::Shell once = nurbs::subtract(block, drill(2.6, 2.1, 1.1));
+    CHECK(once.closed());
+    const nurbs::Shell twice = nurbs::subtract(once, drill(6.9, 1.9, 1.3));
+    CHECK(twice.closed());
+    CHECK_NEAR(twice.volume(), 80.0 - 2.0 * kPi * (1.1 * 1.1 + 1.3 * 1.3), 1e-4 * 80.0);
+    CHECK(watertight(twice.tessellate(4, 4)));
+}
+
+TEST(nurbs_faces_with_many_holes) {
+    // A plate with a grid of holes of different sizes, and a notch in its
+    // rim between two of them: every hole has to be joined to the rim (or
+    // to a hole joined before it) by a bridge that crosses nothing.
+    const Surface plate = nurbs::bilinear({0, 0, 0}, {10, 0, 0}, {0, 8, 0}, {10, 8, 0});
+    nurbs::TrimmedSurface face;
+    face.surface = plate;
+    const auto uv = [](double x, double y) { return std::pair<double, double>{x / 10.0, y / 8.0}; };
+    face.outer = {uv(0, 0), uv(10, 0), uv(10, 3.4), uv(7.4, 3.7), uv(7.3, 4.4), uv(10, 4.6), uv(10, 8), uv(0, 8)};
+    double holes = 0.0;
+    const int sides = 37;
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            const double cx = 1.3 + 2.3 * i + 0.17 * j, cy = 1.2 + 2.6 * j + 0.11 * i, r = 0.35 + 0.09 * ((i + 2 * j) % 4);
+            if (std::abs(cx - 8.2) < 1.0 && std::abs(cy - 4.0) < 1.0) continue;  // where the notch is
+            nurbs::UvPath hole;
+            for (int k = 0; k < sides; ++k) {
+                const double t = 2.0 * kPi * k / sides;
+                hole.push_back(uv(cx + r * std::cos(t), cy + r * std::sin(t)));
+            }
+            face.holes.push_back(hole);
+            holes += 0.5 * sides * r * r * std::sin(2.0 * kPi / sides);
+        }
+    }
+    CHECK(face.holes.size() >= 10);
+    // The notch as a polygon, by the shoelace rule.
+    const double nx[4] = {10, 7.4, 7.3, 10}, ny[4] = {3.4, 3.7, 4.4, 4.6};
+    double shoelace = 0.0;
+    for (int k = 0; k < 4; ++k) shoelace += nx[k] * ny[(k + 1) % 4] - nx[(k + 1) % 4] * ny[k];
+    const double want = 80.0 - 0.5 * std::abs(shoelace) - holes;
+    CHECK_NEAR(face.area(), want, 1e-9 * want);
+    const MeshSum sum = sumOf(face.tessellate(4, 4));
+    CHECK_NEAR(sum.area, want, 1e-9 * want);
+    // Loops that cross are refused instead of meshed wrongly.
+    nurbs::TrimmedSurface crossed;
+    crossed.surface = plate;
+    crossed.outer = {uv(1, 1), uv(9, 1), uv(9, 7), uv(1, 7)};
+    crossed.holes = {{uv(8, 2), uv(8, 6), uv(11, 6), uv(11, 2)}};  // half outside the outer loop
+    CHECK_THROWS(crossed.area());
+}
+
+TEST(nurbs_flat_faces_and_prisms) {
+    // An L-shaped face, tilted in space.
+    {
+        const Vec3 o{1, 2, 3}, x = Vec3{1, 0.2, 0.1}.normalized(), y = cross(Vec3{0.1, -0.3, 1}.normalized(), x).normalized();
+        const double corners[6][2] = {{0, 0}, {4, 0}, {4, 1}, {1, 1}, {1, 3}, {0, 3}};
+        std::vector<Vec3> outline;
+        for (const auto& c : corners) outline.push_back(o + x * c[0] + y * c[1]);
+        const nurbs::TrimmedSurface face = nurbs::flat(outline);
+        CHECK_NEAR(face.area(), 6.0, 1e-9);
+        CHECK(face.outer.size() == 6 && face.holes.empty());
+        const std::vector<Vec3> back = face.outline(0);
+        for (std::size_t i = 0; i < 6; ++i) CHECK_NEAR((back[i] - outline[i]).length(), 0.0, 1e-12);
+        outline[2] = outline[2] + cross(x, y) * 0.01;
+        CHECK_THROWS(nurbs::flat(outline));
+        CHECK_THROWS(nurbs::flat({o, o + x, o + x * 2.0}));
+    }
+    // Chords of a circle within a sag.
+    {
+        const Curve ring = nurbs::circle({1, 1, 1}, kZ, 2.0);
+        const std::vector<Vec3> points = nurbs::polyline(ring, 1e-3);
+        CHECK_NEAR((points.front() - points.back()).length(), 0.0, 1e-12);
+        double worst = 0.0;
+        for (std::size_t i = 0; i + 1 < points.size(); ++i) {
+            const Vec3 middle = (points[i] + points[i + 1]) * 0.5 - Vec3{1, 1, 1};
+            worst = std::max(worst, 2.0 - middle.length());
+        }
+        CHECK(worst <= 1e-3 && worst > 1e-5 && points.size() < 200);
+    }
+    // A round bar and a bar with a rounded-triangle section.
+    {
+        const nurbs::Shell bar = nurbs::prism(nurbs::circle({1, 2, 3}, kY, 1.5), kY * 4.0);
+        checkSolid(bar, kPi * 2.25 * 4.0, 1e-4);
+        CHECK(bar.faces.size() == 3);
+        CHECK_NEAR((bar.centroid() - Vec3{1, 4, 3}).length(), 0.0, 1e-4);
+        // A quadratic spline on a closed control polygon, begun at the middle of a side.
+        const Curve section = nurbs::uniform(2, {{1.5, 0, 0}, {3, 0, 0}, {0, 0, 3}, {0, 0, 0}, {1.5, 0, 0}});
+        const nurbs::Shell wedge = nurbs::prism(section, Vec3{0.3, 2.0, 0.1});
+        CHECK(wedge.closed() && wedge.volume() > 0.0);
+        if (wedge.closed()) {
+            CHECK_NEAR(wedge.volume(), nurbs::flat(nurbs::polyline(section, 1e-5)).area() * 2.0, 1e-4 * wedge.volume());
+            CHECK(watertight(wedge.tessellate(2, 2)));
+        }
+        // It cuts like any other solid.
+        checkSolid(nurbs::subtract(boxShell({-2, 3, 0}, {6, 2, 6}), bar), 72.0 - kPi * 2.25 * 2.0, 1e-4);
+        CHECK_THROWS(nurbs::prism(nurbs::line({0, 0, 0}, {1, 0, 0}), kZ));
+    }
+}
+
+TEST(nurbs_assemblies) {
+    // A block with a hole off its middle: moved, turned, scaled and mirrored.
+    const nurbs::Shell drilled = nurbs::subtract(boxShell({-4, -3, 0}, {8, 6, 3}), rodShell({1.3, 0.7, -1.0}, 1.0, 5.0));
+    const double v = 144.0 - 3.0 * kPi;
+    const Vec3 centre{-1.3 * 3.0 * kPi / v, -0.7 * 3.0 * kPi / v, 1.5};
+    {
+        CHECK_NEAR(drilled.volume(), v, 1e-4 * v);
+        CHECK_NEAR((drilled.centroid() - centre).length(), 0.0, 1e-4);
+        const std::pair<Vec3, Vec3> box = drilled.bounds();
+        CHECK_NEAR((box.first - Vec3{-4, -3, 0}).length(), 0.0, 1e-9);
+        CHECK_NEAR((box.second - Vec3{4, 3, 3}).length(), 0.0, 1e-9);
+
+        const nurbs::Shell moved = drilled.translated({10, 20, 30});
+        CHECK(moved.closed());
+        CHECK_NEAR(moved.volume(), drilled.volume(), 1e-9 * v);
+        CHECK_NEAR((moved.centroid() - (drilled.centroid() + Vec3{10, 20, 30})).length(), 0.0, 1e-7);
+
+        const Mat4 turn = Mat4::translation({1, 2, 3}) * Mat4::rotation(Vec3{1, 1, 1}.normalized(), 0.8) *
+                          Mat4::translation({-1, -2, -3});
+        const nurbs::Shell turned = drilled.rotated({1, 2, 3}, Vec3{1, 1, 1}.normalized(), 0.8);
+        CHECK_NEAR(turned.volume(), drilled.volume(), 1e-9 * v);
+        CHECK_NEAR((turned.centroid() - turn.transformPoint(centre)).length(), 0.0, 1e-4);
+        CHECK(watertight(turned.tessellate(2, 2)));
+
+        const nurbs::Shell larger = drilled.scaled(2.0);
+        CHECK_NEAR(larger.volume(), 8.0 * drilled.volume(), 1e-9 * v);
+        CHECK_NEAR(larger.area(), 4.0 * drilled.area(), 1e-9 * drilled.area());
+        CHECK_NEAR(larger.tolerance, 2.0 * drilled.tolerance, 1e-12);
+
+        // In a mirror the outside is still outside: the volume stays positive.
+        const nurbs::Shell image = drilled.mirrored({1, 0, 0}, 5.0);
+        CHECK(image.closed());
+        CHECK_NEAR(image.volume(), drilled.volume(), 1e-9 * v);
+        CHECK_NEAR((image.centroid() - Vec3{10.0 - centre.x, centre.y, 1.5}).length(), 0.0, 1e-4);
+        CHECK(!image.contains({10.0 - 1.3, 0.7, 1.5}) && image.contains({13.5, 0.0, 1.5}));
+        CHECK(watertight(image.tessellate(2, 2)));
+        // And it can be worked on like any other.
+        const nurbs::Shell notched = nurbs::subtract(image, boxShell({12.5, 1.5, 1.2}, {5, 5, 5}));
+        checkSolid(notched, v - 1.5 * 1.5 * 1.8, 1e-4);
+        CHECK_THROWS(drilled.transformed(Mat4::scaling({1, 1, 0})));
+    }
+    // Half a body and its image. The half has half a hole on the plane; the
+    // tool is turned about its own axis so that its seam is off the plane.
+    const nurbs::Shell tool = rodShell({1, 0, -1}, 1.0, 4.0).rotated({1, 0, 0}, kZ, 0.7);
+    const nurbs::Shell half = nurbs::subtract(boxShell({-4, 0, 0}, {8, 3, 2}), tool);
+    checkSolid(half, 48.0 - kPi, 1e-4);
+    const nurbs::Shell whole = nurbs::symmetric(half, kY);
+    {
+        checkSolid(whole, 96.0 - 2.0 * kPi, 1e-4);
+        CHECK_NEAR(whole.centroid().y, 0.0, 1e-9);
+        CHECK(whole.parts().size() == 1);
+        // The faces in the plane are gone: none of the whole lies in it.
+        for (const nurbs::TrimmedSurface& face : whole.faces) {
+            double far = 0.0;
+            for (const Vec3& p : face.tessellate(2, 2).vertices) far = std::max(far, std::abs(p.y));
+            CHECK(far > 0.5);
+        }
+        // An open half (the same without its faces in the plane) closes too.
+        std::vector<nurbs::TrimmedSurface> skin;
+        for (const nurbs::TrimmedSurface& face : half.faces) {
+            double far = 0.0;
+            for (const Vec3& p : face.tessellate(2, 2).vertices) far = std::max(far, std::abs(p.y));
+            if (far > 1e-6) skin.push_back(face);
+        }
+        const nurbs::Shell open = nurbs::sew(skin);
+        CHECK(!open.closed());
+        checkSolid(nurbs::symmetric(open, kY), 96.0 - 2.0 * kPi, 1e-4);
+        // A half that stays open keeps the side it had.
+        const nurbs::Shell plate = nurbs::sew({nurbs::trimmed(nurbs::bilinear({0, 0, 0}, {2, 0, 0}, {0, 1, 0.3}, {2, 1, 0.3}))});
+        const nurbs::Shell both = nurbs::symmetric(plate, kY);
+        CHECK(both.faces.size() == 2 && !both.closed());
+        CHECK(both.reversed[0] == plate.reversed[0] && both.reversed[1] != both.reversed[0]);
+        CHECK_NEAR(both.area(), 2.0 * plate.area(), 1e-12);
+    }
+    // A cart: the body and four wheels, the right-hand ones images of the left.
+    {
+        nurbs::Assembly cart;
+        cart.name = "cart";
+        const int body = cart.add("body", whole.translated({0, 0, 1.0}), {0.75, 0.1, 0.1});
+        const nurbs::Shell wheel = rodShell(kOrigin, 0.9, 0.5).rotated(kOrigin, kX, -kPi / 2.0);  // along y, from 0 to 0.5
+        const int tyre = cart.add("wheel", wheel, {0.1, 0.1, 0.1});
+        CHECK(cart.place(body) == 0);
+        cart.place(tyre, Mat4::translation({-2.5, 3.2, 0.9}), "front left");
+        cart.place(tyre, Mat4::translation({2.5, 3.2, 0.9}));
+        cart.place(tyre, Mat4::reflection(kY) * Mat4::translation({-2.5, 3.2, 0.9}), "front right");
+        cart.place(tyre, Mat4::reflection(kY) * Mat4::translation({2.5, 3.2, 0.9}), "rear right");
+        CHECK(cart.instances[0].name == "body" && cart.instances[2].name == "wheel 2");
+        const double wheels = 4.0 * kPi * 0.81 * 0.5, bodyVolume = 96.0 - 2.0 * kPi;
+        CHECK_NEAR(cart.volume(), bodyVolume + wheels, 1e-4 * (bodyVolume + wheels));
+        // The hole is at x = 1; the wheels balance each other but sit lower than the body.
+        const Vec3 c = cart.centroid();
+        CHECK_NEAR(c.x, -2.0 * kPi / (bodyVolume + wheels), 1e-4);
+        CHECK_NEAR(c.y, 0.0, 1e-9);
+        CHECK_NEAR(c.z, (2.0 * bodyVolume + 0.9 * wheels) / (bodyVolume + wheels), 1e-4);
+        const std::pair<Vec3, Vec3> box = cart.bounds();
+        CHECK_NEAR((box.first - Vec3{-4, -3.7, 0}).length(), 0.0, 1e-6);
+        CHECK_NEAR((box.second - Vec3{4, 3.7, 3}).length(), 0.0, 1e-6);
+        CHECK_NEAR(cart.area(), whole.area() + 4.0 * wheel.area(), 1e-9 * cart.area());
+        CHECK(watertight(cart.tessellate(2, 2)));
+        const nurbs::Shell right = cart.placed(3);
+        CHECK(right.closed() && right.volume() > 0.0);
+        CHECK_NEAR(right.centroid().y, -3.45, 1e-5);
+
+        // Nothing runs into anything, until a wheel is pushed 0.2 into the body's side.
+        CHECK(cart.interferences().empty());
+        const int pushed = cart.place(tyre, Mat4::translation({0.0, 2.8, 1.7}), "pushed in");
+        const double below = 0.81 * std::acos(0.7 / 0.9) - 0.7 * std::sqrt(0.81 - 0.49);  // of the disc, under the body
+        const std::vector<nurbs::Interference> hits = cart.interferences();
+        CHECK(hits.size() == 1);
+        if (hits.size() == 1) {
+            CHECK(hits[0].one == body && hits[0].other == pushed);
+            CHECK_NEAR(hits[0].volume, (kPi * 0.81 - below) * 0.2, 2e-3 * hits[0].volume);
+        }
+        cart.instances.pop_back();
+
+        // In STEP: a product for the whole, one for each part, one more for
+        // each image; five occurrences; a colour for each written part.
+        const std::string text = nurbs::stepText(cart);
+        CHECK(countOf(text, "=PRODUCT(") == 5 && countOf(text, "NEXT_ASSEMBLY_USAGE_OCCURRENCE(") == 5);
+        CHECK(countOf(text, "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(") == 5 && countOf(text, "ITEM_DEFINED_TRANSFORMATION(") == 5);
+        CHECK(countOf(text, "MANIFOLD_SOLID_BREP(") == 4 && countOf(text, "COLOUR_RGB(") == 4);
+        CHECK(countOf(text, "STYLED_ITEM(") == 4 && countOf(text, "'front right'") >= 2 && countOf(text, "'rear left'") == 0);
+        CHECK(countOf(text, "'wheel 2'") == 1);
+
+        CHECK_THROWS(cart.place(7));
+        CHECK_THROWS(cart.place(tyre, Mat4::scaling({1, 0, 1})));
+        CHECK_THROWS(cart.add("nothing", nurbs::Shell{}));
+        CHECK_THROWS(nurbs::stepText(nurbs::Assembly{}));
     }
 }
 

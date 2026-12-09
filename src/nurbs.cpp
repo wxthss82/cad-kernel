@@ -2128,6 +2128,78 @@ struct Piece {
     bool closed = false;
 };
 
+// Pieces that end at the same point in space belong together: the cut went
+// over a seam or through a pole. Both end points stay, one after the other:
+// they are one place with two sets of parameters. `Pieces` is a vector of
+// things with `points` (each with a place `p`) and `closed`.
+// Takes out a point that follows itself: the same place with the same
+// parameters. `alike` compares the parameters.
+template <typename Pieces, typename Alike>
+void dropRepeats(Pieces& pieces, double same, const Alike& alike) {
+    for (auto& piece : pieces) {
+        auto& points = piece.points;
+        const auto twice = [&](const auto& a, const auto& b) {
+            return (a.p - b.p).length() <= same && alike(a, b);
+        };
+        points.erase(std::unique(points.begin(), points.end(), twice), points.end());
+        while (piece.closed && points.size() > 2 && twice(points.front(), points.back())) points.pop_back();
+    }
+}
+
+template <typename Pieces>
+void joinPieces(Pieces& pieces, double same) {
+    const auto near = [&](const auto& a, const auto& b) { return (a.p - b.p).length() <= same; };
+    for (bool again = true; again;) {
+        again = false;
+        for (std::size_t a = 0; a < pieces.size() && !again; ++a) {
+            auto& A = pieces[a];
+            if (A.closed) continue;
+            if (A.points.size() > 2 && near(A.points.front(), A.points.back())) {
+                A.closed = true;
+                again = true;
+                break;
+            }
+            for (std::size_t b = a + 1; b < pieces.size(); ++b) {
+                auto& B = pieces[b];
+                if (B.closed) continue;
+                if (near(A.points.back(), B.points.back()) || near(A.points.front(), B.points.front())) {
+                    std::reverse(B.points.begin(), B.points.end());
+                }
+                if (near(A.points.back(), B.points.front())) {
+                    A.points.insert(A.points.end(), B.points.begin(), B.points.end());
+                } else if (near(A.points.front(), B.points.back())) {
+                    B.points.insert(B.points.end(), A.points.begin(), A.points.end());
+                    A.points = std::move(B.points);
+                } else {
+                    continue;
+                }
+                pieces.erase(pieces.begin() + static_cast<std::ptrdiff_t>(b));
+                again = true;
+                break;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+namespace {
+
+// The smooth curve through the points of a cut. A point given twice (the
+// two sides of a seam) is taken once.
+Curve curveThrough(const std::vector<Vec3>& points, bool closed, int degree) {
+    const double same = 1e-9 * sizeOf(points);
+    std::vector<Vec3> through;
+    for (const Vec3& p : points) {
+        if (through.empty() || (p - through.back()).length() > same) through.push_back(p);
+    }
+    if (closed && through.size() > 1 && (through.front() - through.back()).length() > same) {
+        through.push_back(through.front());
+    }
+    if (through.size() < 2) bad("nurbs: a curve needs at least two different points");
+    return interpolate(through, std::min(degree, static_cast<int>(through.size()) - 1));
+}
+
 }  // namespace
 
 double Section::length() const {
@@ -2137,12 +2209,7 @@ double Section::length() const {
     return sum;
 }
 
-Curve Section::curve(int degree) const {
-    if (points.size() < 2) bad("nurbs::Section::curve: a section has at least two points");
-    std::vector<Vec3> through = points;
-    if (closed) through.push_back(points.front());
-    return interpolate(through, std::min(degree, static_cast<int>(through.size()) - 1));
-}
+Curve Section::curve(int degree) const { return curveThrough(points, closed, degree); }
 
 std::vector<Section> intersectPlane(const Surface& surface, const Vec3& point, const Vec3& normal,
                                     const SectionOptions& options) {
@@ -2280,39 +2347,12 @@ std::vector<Section> intersectPlane(const Surface& surface, const Vec3& point, c
                                 [](const Piece& piece) { return piece.points.size() < 2; }),
                  pieces.end());
 
-    // Pieces that end at the same point in space belong together: the cut
-    // went over a seam or through a pole.
-    for (bool again = true; again;) {
-        again = false;
-        for (std::size_t a = 0; a < pieces.size() && !again; ++a) {
-            Piece& A = pieces[a];
-            if (A.closed) continue;
-            if (A.points.size() > 2 && near(A.points.front(), A.points.back())) {
-                A.points.pop_back();
-                A.closed = true;
-                again = true;
-                break;
-            }
-            for (std::size_t b = a + 1; b < pieces.size(); ++b) {
-                Piece& B = pieces[b];
-                if (B.closed) continue;
-                if (near(A.points.back(), B.points.back()) || near(A.points.front(), B.points.front())) {
-                    std::reverse(B.points.begin(), B.points.end());
-                }
-                if (near(A.points.back(), B.points.front())) {
-                    A.points.insert(A.points.end(), B.points.begin() + 1, B.points.end());
-                } else if (near(A.points.front(), B.points.back())) {
-                    B.points.insert(B.points.end(), A.points.begin() + 1, A.points.end());
-                    A.points = std::move(B.points);
-                } else {
-                    continue;
-                }
-                pieces.erase(pieces.begin() + static_cast<std::ptrdiff_t>(b));
-                again = true;
-                break;
-            }
-        }
-    }
+    joinPieces(pieces, same);
+    const double likeU = 1e-9 * (surface.lastU() - surface.firstU());
+    const double likeV = 1e-9 * (surface.lastV() - surface.firstV());
+    dropRepeats(pieces, same, [&](const OnSurface& a, const OnSurface& b) {
+        return std::abs(a.u - b.u) <= likeU && std::abs(a.v - b.v) <= likeV;
+    });
 
     std::vector<Section> sections;
     for (Piece& piece : pieces) {
@@ -2333,6 +2373,530 @@ std::vector<Section> intersectPlane(const Surface& surface, const Vec3& point, c
         sections.push_back(std::move(section));
     }
     return sections;
+}
+
+// ---------------------------------------------------------------- surface with surface
+
+namespace {
+
+struct OnBoth {
+    double ua = 0.0, va = 0.0;  // on the first surface
+    double ub = 0.0, vb = 0.0;  // on the second
+    Vec3 p;
+};
+
+// Solves a 4 by 4 system in place; false when it has no single answer.
+bool solve4(double m[4][5]) {
+    for (int c = 0; c < 4; ++c) {
+        int best = c;
+        for (int r = c + 1; r < 4; ++r) {
+            if (std::abs(m[r][c]) > std::abs(m[best][c])) best = r;
+        }
+        if (!(std::abs(m[best][c]) > 1e-300)) return false;
+        for (int k = 0; k < 5; ++k) std::swap(m[c][k], m[best][k]);
+        for (int r = 0; r < 4; ++r) {
+            if (r == c) continue;
+            const double factor = m[r][c] / m[c][c];
+            for (int k = c; k < 5; ++k) m[r][k] -= factor * m[c][k];
+        }
+    }
+    for (int c = 0; c < 4; ++c) m[c][4] /= m[c][c];
+    return true;
+}
+
+struct SurfacePair {
+    const Surface* a;
+    const Surface* b;
+    double zero;       // a gap this small counts as closed
+    double tolerance;  // how far a chord may stray from the curve
+
+    // The direction of the curve at a point of it (not of unit length; zero
+    // where the surfaces touch).
+    Vec3 along(const OnBoth& q) const {
+        const SurfacePoint ea = a->evaluate(q.ua, q.va);
+        const SurfacePoint eb = b->evaluate(q.ub, q.vb);
+        return cross(cross(ea.du, ea.dv).normalized(), cross(eb.du, eb.dv).normalized());
+    }
+
+    // Moves a guess onto both surfaces, within the plane through `through`
+    // square to the unit vector `across`: Newton's method in four unknowns.
+    bool settle(OnBoth& m, const Vec3& through, const Vec3& across) const {
+        for (int pass = 0; pass < 40; ++pass) {
+            const SurfacePoint ea = a->evaluate(m.ua, m.va);
+            const SurfacePoint eb = b->evaluate(m.ub, m.vb);
+            const Vec3 gap = ea.p - eb.p;
+            const double off = dot(ea.p - through, across);
+            if (gap.length() <= zero && std::abs(off) <= zero) {
+                m.p = ea.p;
+                return true;
+            }
+            double sys[4][5] = {{ea.du.x, ea.dv.x, -eb.du.x, -eb.dv.x, -gap.x},
+                                {ea.du.y, ea.dv.y, -eb.du.y, -eb.dv.y, -gap.y},
+                                {ea.du.z, ea.dv.z, -eb.du.z, -eb.dv.z, -gap.z},
+                                {dot(ea.du, across), dot(ea.dv, across), 0.0, 0.0, -off}};
+            if (!solve4(sys)) return false;
+            m.ua = std::clamp(m.ua + sys[0][4], a->firstU(), a->lastU());
+            m.va = std::clamp(m.va + sys[1][4], a->firstV(), a->lastV());
+            m.ub = std::clamp(m.ub + sys[2][4], b->firstU(), b->lastU());
+            m.vb = std::clamp(m.vb + sys[3][4], b->firstV(), b->lastV());
+        }
+        // Rounding can keep the last digits from settling: close enough is
+        // still on both surfaces for every use made of the point.
+        const SurfacePoint ea = a->evaluate(m.ua, m.va);
+        const SurfacePoint eb = b->evaluate(m.ub, m.vb);
+        if ((ea.p - eb.p).length() <= 1e3 * zero && std::abs(dot(ea.p - through, across)) <= 1e3 * zero) {
+            m.p = ea.p;
+            return true;
+        }
+        return false;
+    }
+
+    // Points of the curve between two of its points, until the chords are
+    // within the tolerance. Appends what lies strictly between p and q.
+    void refine(const OnBoth& p, const OnBoth& q, int depth, std::vector<OnBoth>& out) const {
+        const Vec3 chord = q.p - p.p;
+        const double length = chord.length();
+        if (depth >= 16 || length <= tolerance) return;
+        // Half way; should no point be found there, a little to either side.
+        for (const double share : {0.5, 0.4, 0.6}) {
+            if (between(p, q, share, depth, out)) return;
+        }
+    }
+
+    // One point of the curve at a share of the way from p to q, and on
+    // from there. False when no point was found.
+    bool between(const OnBoth& p, const OnBoth& q, double share, int depth, std::vector<OnBoth>& out) const {
+        const Vec3 chord = q.p - p.p;
+        const double length = chord.length();
+        const Vec3 middle = p.p + chord * share;
+        OnBoth m{p.ua + (q.ua - p.ua) * share, p.va + (q.va - p.va) * share, p.ub + (q.ub - p.ub) * share,
+                 p.vb + (q.vb - p.vb) * share, {}};
+        // A straight line between the parameters of the two points is what a
+        // trimmed face takes for the curve: how far that strays from the
+        // chord, sideways, on either surface. Where a surface is squeezed
+        // (near a pole) it can be far although the chord itself is close.
+        const auto astray = [&](const Vec3& on) {
+            const Vec3 from = on - p.p;
+            const Vec3 unit = chord / length;
+            return (from - unit * dot(from, unit)).length();
+        };
+        double stray = 0.0;
+        // Parameters far apart for points close in space: a seam or a pole
+        // lies between them, and half way between the parameters is nowhere.
+        if (std::abs(q.ua - p.ua) > 0.5 * (a->lastU() - a->firstU()) ||
+            std::abs(q.va - p.va) > 0.5 * (a->lastV() - a->firstV())) {
+            const std::pair<double, double> uv = a->closestParameters(middle);
+            m.ua = uv.first;
+            m.va = uv.second;
+        } else {
+            stray = std::max(stray, astray(a->at(m.ua, m.va)));
+        }
+        if (std::abs(q.ub - p.ub) > 0.5 * (b->lastU() - b->firstU()) ||
+            std::abs(q.vb - p.vb) > 0.5 * (b->lastV() - b->firstV())) {
+            const std::pair<double, double> uv = b->closestParameters(middle);
+            m.ub = uv.first;
+            m.vb = uv.second;
+        } else {
+            stray = std::max(stray, astray(b->at(m.ub, m.vb)));
+        }
+        if (!settle(m, middle, chord / length)) return false;
+        const double sag = (m.p - middle).length();
+        if (sag > 0.5 * length) return true;  // it fell onto another branch
+        if (sag <= tolerance && stray <= tolerance) return true;
+        refine(p, m, depth + 1, out);
+        out.push_back(m);
+        refine(m, q, depth + 1, out);
+        return true;
+    }
+};
+
+struct BothPiece {
+    std::vector<OnBoth> points;
+    bool closed = false;
+};
+
+// Where to search along one direction of a surface: the two ends, and in
+// every stretch between knots `cells` lines at uneven places, so that a
+// curve through a knot line or through the middle of a symmetric shape does
+// not run through the crossings of the lines.
+std::vector<double> searchLines(const std::vector<double>& U, int cells) {
+    const std::vector<double> stops = breaks(U);
+    std::vector<double> lines{stops.front()};
+    for (std::size_t k = 0; k + 1 < stops.size(); ++k) {
+        for (int c = 0; c < cells; ++c) {
+            lines.push_back(stops[k] + (stops[k + 1] - stops[k]) * (c + 0.381966) / cells);
+        }
+    }
+    lines.push_back(stops.back());
+    return lines;
+}
+
+int stretchOf(const std::vector<double>& lines, double t) {
+    const int at = static_cast<int>(std::upper_bound(lines.begin(), lines.end(), t) - lines.begin()) - 1;
+    return std::clamp(at, 0, static_cast<int>(lines.size()) - 2);
+}
+
+template <typename Points>
+double polylineLength(const Points& points, bool closed) {
+    double sum = 0.0;
+    for (std::size_t i = 0; i + 1 < points.size(); ++i) sum += (points[i + 1] - points[i]).length();
+    if (closed && points.size() > 1) sum += (points.front() - points.back()).length();
+    return sum;
+}
+
+}  // namespace
+
+double IntersectionCurve::length() const { return polylineLength(points, closed); }
+
+Curve IntersectionCurve::curve(int degree) const { return curveThrough(points, closed, degree); }
+
+std::vector<IntersectionCurve> intersect(const Surface& a, const Surface& b,
+                                         const SectionOptions& options) {
+    a.validate();
+    b.validate();
+    if (options.cellsPerSpan < 1 || options.cellsPerSpan > 1024) {
+        bad("nurbs::intersect: cellsPerSpan must be between 1 and 1024");
+    }
+    if (options.tolerance < 0.0) bad("nurbs::intersect: the tolerance cannot be negative");
+    std::vector<Vec3> all = a.points;
+    all.insert(all.end(), b.points.begin(), b.points.end());
+    const double scale = sizeOf(all);
+    const double same = 1e-9 * scale;
+    const SurfacePair pair{&a, &b, 1e-12 * scale,
+                           options.tolerance > 0.0 ? options.tolerance : 1e-6 * scale};
+    if (apartBoxes(boxOf(a.points), boxOf(b.points), same)) return {};
+
+    // The lines of a grid over the first surface, as curves in space, cut
+    // the second surface in points of the curves looked for. Each point is
+    // on a side of one or two cells of the grid.
+    const std::vector<double> us = searchLines(a.knotsU, options.cellsPerSpan);
+    const std::vector<double> vs = searchLines(a.knotsV, options.cellsPerSpan);
+    const int nu = static_cast<int>(us.size());
+    const int nv = static_cast<int>(vs.size());
+    std::vector<OnBoth> found;
+    std::vector<std::vector<int>> inCell(idx((nu - 1) * (nv - 1)));
+    const auto put = [&](int i, int j, int which) {
+        if (i >= 0 && i < nu - 1 && j >= 0 && j < nv - 1) inCell[idx(i + j * (nu - 1))].push_back(which);
+    };
+    const auto hitsOf = [&](const Curve& curve, const Surface& surface) {
+        if (boxOf(curve.points).size().length() <= same) return std::vector<CurveSurfaceHit>();  // a pole
+        try {
+            return intersect(curve, surface);
+        } catch (const std::runtime_error&) {
+            cannot("nurbs::intersect: the surfaces lie on each other along a curve or over a "
+                   "stretch instead of cutting through each other");
+        }
+    };
+    for (int i = 0; i < nu; ++i) {
+        for (const CurveSurfaceHit& h : hitsOf(a.isoU(us[idx(i)]), b)) {
+            const int j = stretchOf(vs, h.t);
+            found.push_back({us[idx(i)], h.t, h.u, h.v, h.point});
+            put(i - 1, j, static_cast<int>(found.size()) - 1);
+            put(i, j, static_cast<int>(found.size()) - 1);
+        }
+    }
+    for (int j = 0; j < nv; ++j) {
+        for (const CurveSurfaceHit& h : hitsOf(a.isoV(vs[idx(j)]), b)) {
+            const int i = stretchOf(us, h.t);
+            found.push_back({h.t, vs[idx(j)], h.u, h.v, h.point});
+            put(i, j - 1, static_cast<int>(found.size()) - 1);
+            put(i, j, static_cast<int>(found.size()) - 1);
+        }
+    }
+    // Where a curve leaves the second surface it ends inside a cell: the
+    // border of the second surface cuts the first one there.
+    const std::size_t onLines = found.size();  // from here on: ends at the border of b
+    for (int side = 0; side < 4; ++side) {
+        const bool alongV = side < 2;  // the border at a fixed u runs along v
+        const double fixed = side == 0 ? b.firstU() : side == 1 ? b.lastU() : side == 2 ? b.firstV() : b.lastV();
+        for (const CurveSurfaceHit& h : hitsOf(alongV ? b.isoU(fixed) : b.isoV(fixed), a)) {
+            found.push_back({h.u, h.v, alongV ? fixed : h.t, alongV ? h.t : fixed, h.point});
+            put(stretchOf(us, h.u), stretchOf(vs, h.v), static_cast<int>(found.size()) - 1);
+        }
+    }
+
+    // The same point found twice in a cell is one point: a curve that leaves
+    // both surfaces at the same place is found by the border of each. Two
+    // borders of the second surface at one point are a seam of it, which the
+    // curve runs over without ending: those stay two points, joined to each
+    // other, each with the parameters of its side.
+    const auto atBorderOnly = [&](int k) { return static_cast<std::size_t>(k) >= onLines; };
+    std::vector<int> standsFor(found.size());
+    for (std::size_t k = 0; k < found.size(); ++k) standsFor[k] = static_cast<int>(k);
+    std::vector<std::pair<int, int>> seams;
+    for (std::vector<int>& cell : inCell) {
+        for (std::size_t x = 0; x < cell.size(); ++x) {
+            for (std::size_t y = x + 1; y < cell.size(); ++y) {
+                const int p = standsFor[idx(cell[x])];
+                const int q = standsFor[idx(cell[y])];
+                if (p == q || (found[idx(p)].p - found[idx(q)].p).length() > same) continue;
+                if (atBorderOnly(p) && atBorderOnly(q)) {
+                    seams.emplace_back(p, q);
+                    continue;
+                }
+                const int keep = atBorderOnly(p) ? q : p;  // the one on a line of the grid
+                const int drop = keep == p ? q : p;
+                for (int& other : standsFor) {
+                    if (other == drop) other = keep;
+                }
+            }
+        }
+    }
+    for (std::vector<int>& cell : inCell) {
+        std::vector<int> distinct;
+        for (const int k : cell) {
+            const int p = standsFor[idx(k)];
+            if (std::find(distinct.begin(), distinct.end(), p) == distinct.end()) distinct.push_back(p);
+        }
+        cell = std::move(distinct);
+    }
+
+    // Inside a cell the points are joined two and two: first in the cells
+    // with just two, where there is no choice. With more than two, the pairs
+    // whose connecting line runs best along the curve at both ends and has
+    // curve half way along it; but never two points that the cell next door
+    // has joined already, which would close a ring of two (a curve that dips
+    // over a line of the grid and back is joined on the far side of the
+    // line, and on the near side each point goes its own way).
+    std::vector<Vec3> direction(found.size());
+    std::vector<char> hasDirection(found.size(), 0);
+    const auto directionAt = [&](int k) {
+        if (!hasDirection[idx(k)]) {
+            direction[idx(k)] = pair.along(found[idx(k)]).normalized();
+            hasDirection[idx(k)] = 1;
+        }
+        return direction[idx(k)];
+    };
+    std::vector<std::array<int, 2>> next(found.size(), std::array<int, 2>{-1, -1});
+    const auto join = [&](int p, int q) {
+        for (const std::pair<int, int> link : {std::pair<int, int>{p, q}, {q, p}}) {
+            std::array<int, 2>& slots = next[idx(link.first)];
+            if (slots[0] < 0) {
+                slots[0] = link.second;
+            } else if (slots[1] < 0) {
+                slots[1] = link.second;
+            }
+        }
+    };
+    const auto joined = [&](int p, int q) { return next[idx(p)][0] == q || next[idx(p)][1] == q; };
+    for (const std::pair<int, int>& seam : seams) {
+        const int p = standsFor[idx(seam.first)];
+        const int q = standsFor[idx(seam.second)];
+        if (p != q && !joined(p, q)) join(p, q);
+    }
+    // Parameters on the second surface far apart: its seam lies between.
+    const auto overSeam = [&](const OnBoth& p, const OnBoth& q) {
+        return std::abs(q.ub - p.ub) > 0.5 * (b.lastU() - b.firstU()) ||
+               std::abs(q.vb - p.vb) > 0.5 * (b.lastV() - b.firstV());
+    };
+    for (const std::vector<int>& cell : inCell) {
+        if (cell.size() == 2 && !joined(cell[0], cell[1])) join(cell[0], cell[1]);
+    }
+    for (std::size_t at = 0; at < inCell.size(); ++at) {
+        const std::vector<int>& cell = inCell[at];
+        const int ci = static_cast<int>(at) % (nu - 1);
+        const int cj = static_cast<int>(at) / (nu - 1);
+        const double slackU = 0.05 * (us[idx(ci + 1)] - us[idx(ci)]);
+        const double slackV = 0.05 * (vs[idx(cj + 1)] - vs[idx(cj)]);
+        if (cell.size() > 2) {
+            struct Candidate {
+                double cost;
+                int p, q;
+            };
+            std::vector<Candidate> candidates;
+            for (std::size_t x = 0; x < cell.size(); ++x) {
+                for (std::size_t y = x + 1; y < cell.size(); ++y) {
+                    if (joined(cell[x], cell[y])) continue;
+                    const Vec3 d = found[idx(cell[y])].p - found[idx(cell[x])].p;
+                    double cost = 0.0;
+                    if (d.length() > same) {
+                        const Vec3 unit = d.normalized();
+                        cost = 2.0 - std::abs(dot(unit, directionAt(cell[x]))) -
+                               std::abs(dot(unit, directionAt(cell[y])));
+                        // Two points of one stretch of curve have curve half
+                        // way between them, close to the straight line.
+                        const OnBoth& p = found[idx(cell[x])];
+                        const OnBoth& q = found[idx(cell[y])];
+                        const Vec3 middle = (p.p + q.p) * 0.5;
+                        OnBoth m{0.5 * (p.ua + q.ua), 0.5 * (p.va + q.va), 0.5 * (p.ub + q.ub),
+                                 0.5 * (p.vb + q.vb), {}};
+                        if (overSeam(p, q)) {
+                            // Joined only when nothing better offers: where
+                            // the seam was found, each side has its own point.
+                            cost += 10.0;
+                            const std::pair<double, double> uv = b.closestParameters(middle);
+                            m.ub = uv.first;
+                            m.vb = uv.second;
+                        }
+                        if (!pair.settle(m, middle, unit)) {
+                            cost += 10.0;
+                        } else {
+                            cost += 4.0 * (m.p - middle).length() / d.length();
+                            // ... and inside this cell: outside it, that is
+                            // another stretch of the curve.
+                            if (m.ua < us[idx(ci)] - slackU || m.ua > us[idx(ci + 1)] + slackU ||
+                                m.va < vs[idx(cj)] - slackV || m.va > vs[idx(cj + 1)] + slackV) {
+                                cost += 10.0;
+                            }
+                        }
+                    }
+                    candidates.push_back({cost, cell[x], cell[y]});
+                }
+            }
+            std::sort(candidates.begin(), candidates.end(),
+                      [](const Candidate& x, const Candidate& y) { return x.cost < y.cost; });
+            std::vector<int> taken;
+            for (const Candidate& c : candidates) {
+                if (std::find(taken.begin(), taken.end(), c.p) != taken.end() ||
+                    std::find(taken.begin(), taken.end(), c.q) != taken.end()) {
+                    continue;
+                }
+                join(c.p, c.q);
+                taken.push_back(c.p);
+                taken.push_back(c.q);
+            }
+        }
+    }
+
+    // Walk the points: first from those with one neighbour (the curve ends
+    // there), then round what is left (closed curves).
+    std::vector<BothPiece> pieces;
+    std::vector<char> used(found.size(), 0);
+    const auto walk = [&](int start, bool closed) {
+        BothPiece piece;
+        piece.closed = closed;
+        int before = -1;
+        for (int at = start; at >= 0 && !used[idx(at)];) {
+            used[idx(at)] = 1;
+            piece.points.push_back(found[idx(at)]);
+            const std::array<int, 2>& slots = next[idx(at)];
+            const int onward = slots[0] != before ? slots[0] : slots[1];
+            before = at;
+            at = onward;
+        }
+        pieces.push_back(std::move(piece));
+    };
+    for (int k = 0; k < static_cast<int>(found.size()); ++k) {
+        if (!used[idx(k)] && next[idx(k)][0] >= 0 && next[idx(k)][1] < 0) walk(k, false);
+    }
+    for (int k = 0; k < static_cast<int>(found.size()); ++k) {
+        if (!used[idx(k)] && next[idx(k)][0] >= 0) walk(k, true);
+    }
+
+    const double likeUa = 1e-9 * (a.lastU() - a.firstU()), likeVa = 1e-9 * (a.lastV() - a.firstV());
+    const double likeUb = 1e-9 * (b.lastU() - b.firstU()), likeVb = 1e-9 * (b.lastV() - b.firstV());
+    const auto alike = [&](const OnBoth& p, const OnBoth& q) {
+        return std::abs(p.ua - q.ua) <= likeUa && std::abs(p.va - q.va) <= likeVa &&
+               std::abs(p.ub - q.ub) <= likeUb && std::abs(p.vb - q.vb) <= likeVb;
+    };
+    const auto near = [&](const OnBoth& p, const OnBoth& q) {
+        return (p.p - q.p).length() <= same && alike(p, q);
+    };
+    for (BothPiece& piece : pieces) {
+        std::vector<OnBoth> fine;
+        const std::size_t n = piece.points.size();
+        for (std::size_t k = 0; k < n; ++k) {
+            const OnBoth& p = piece.points[k];
+            if (fine.empty() || !near(fine.back(), p)) fine.push_back(p);
+            if (k + 1 < n || piece.closed) pair.refine(p, piece.points[(k + 1) % n], 0, fine);
+        }
+        if (piece.closed && fine.size() > 1 && near(fine.front(), fine.back())) fine.pop_back();
+        piece.points = std::move(fine);
+    }
+    pieces.erase(std::remove_if(pieces.begin(), pieces.end(),
+                                [](const BothPiece& piece) { return piece.points.size() < 2; }),
+                 pieces.end());
+    joinPieces(pieces, same);
+    dropRepeats(pieces, same, alike);
+
+    // A curve cannot end in the middle of both surfaces. Where one seems to
+    // (the walk lost it in a cell it turns sharply in), the nearest other
+    // loose end within a cell or two is where it goes on: of another piece,
+    // or its own other end.
+    {
+        const auto loose = [&](const OnBoth& q) {
+            const auto within = [](double t, double low, double high) {
+                const double edge = 1e-9 * (high - low);
+                return t > low + edge && t < high - edge;
+            };
+            return within(q.ua, a.firstU(), a.lastU()) && within(q.va, a.firstV(), a.lastV()) &&
+                   within(q.ub, b.firstU(), b.lastU()) && within(q.vb, b.firstV(), b.lastV());
+        };
+        const auto reach = [&](const OnBoth& q) {  // twice across the cell of the lattice it is in
+            const std::size_t i = idx(stretchOf(us, q.ua)), j = idx(stretchOf(vs, q.va));
+            const SurfacePoint e = a.evaluate(q.ua, q.va);
+            return 2.0 * (e.du.length() * (us[i + 1] - us[i]) + e.dv.length() * (vs[j + 1] - vs[j]));
+        };
+        struct End {
+            std::size_t piece;
+            bool back;
+        };
+        for (bool again = true; again;) {
+            again = false;
+            std::vector<End> ends;
+            for (std::size_t k = 0; k < pieces.size(); ++k) {
+                if (pieces[k].closed || pieces[k].points.size() < 2) continue;
+                if (loose(pieces[k].points.front())) ends.push_back({k, false});
+                if (loose(pieces[k].points.back())) ends.push_back({k, true});
+            }
+            const auto at = [&](const End& end) -> const OnBoth& {
+                return end.back ? pieces[end.piece].points.back() : pieces[end.piece].points.front();
+            };
+            double least = 1e300;
+            std::size_t one = 0, other = 0;
+            for (std::size_t i = 0; i < ends.size(); ++i) {
+                for (std::size_t j = i + 1; j < ends.size(); ++j) {
+                    if (ends[i].piece == ends[j].piece && pieces[ends[i].piece].points.size() < 3) continue;
+                    const double gap = (at(ends[i]).p - at(ends[j]).p).length();
+                    if (gap < least && gap <= std::min(reach(at(ends[i])), reach(at(ends[j])))) {
+                        least = gap;
+                        one = i;
+                        other = j;
+                    }
+                }
+            }
+            if (!(least < 1e300)) break;
+            again = true;
+            std::vector<OnBoth> bridge;
+            if (ends[one].piece == ends[other].piece) {
+                BothPiece& piece = pieces[ends[one].piece];
+                pair.refine(piece.points.back(), piece.points.front(), 0, bridge);
+                piece.points.insert(piece.points.end(), bridge.begin(), bridge.end());
+                piece.closed = true;
+                continue;
+            }
+            // The first piece is made to end where the second begins.
+            BothPiece& first = pieces[ends[one].piece];
+            BothPiece& second = pieces[ends[other].piece];
+            if (!ends[one].back) std::reverse(first.points.begin(), first.points.end());
+            if (ends[other].back) std::reverse(second.points.begin(), second.points.end());
+            pair.refine(first.points.back(), second.points.front(), 0, bridge);
+            first.points.insert(first.points.end(), bridge.begin(), bridge.end());
+            first.points.insert(first.points.end(), second.points.begin(), second.points.end());
+            pieces.erase(pieces.begin() + static_cast<std::ptrdiff_t>(ends[other].piece));
+        }
+        joinPieces(pieces, same);
+        dropRepeats(pieces, same, alike);
+    }
+
+    std::vector<IntersectionCurve> curves;
+    for (BothPiece& piece : pieces) {
+        // One direction for every curve: along (normal of a) x (normal of b).
+        const std::size_t k = (piece.points.size() - 1) / 2;
+        const Vec3 forward = pair.along(piece.points[k]) + pair.along(piece.points[k + 1]);
+        if (dot(piece.points[k + 1].p - piece.points[k].p, forward) < 0.0) {
+            std::reverse(piece.points.begin(), piece.points.end());
+        }
+        IntersectionCurve curve;
+        curve.closed = piece.closed;
+        for (const OnBoth& q : piece.points) {
+            curve.points.push_back(q.p);
+            curve.uvA.emplace_back(q.ua, q.va);
+            curve.uvB.emplace_back(q.ub, q.vb);
+        }
+        curves.push_back(std::move(curve));
+    }
+    return curves;
 }
 
 // ---------------------------------------------------------------- unclamped knots
