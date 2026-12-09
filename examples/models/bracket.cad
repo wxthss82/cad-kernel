@@ -1,0 +1,24 @@
+; An L-bracket with a filleted inside corner and two mounting holes.
+;   cad examples/models/bracket.cad --render bracket.png
+;   cad examples/models/bracket.cad -D fillet=14 -D hole=3 -o bracket.stl
+
+(define leg    50)   ; length of each leg
+(define width  30)
+(define thick   8)
+(define fillet 10)   ; blend size in the inside corner
+(define hole    4)   ; hole radius
+
+(define base (translate (/ leg 2) 0 (/ thick 2) (box leg width thick)))
+(define wall (translate (/ thick 2) 0 (/ leg 2) (box thick width leg)))
+
+(define drill (translate 0 0 -10 (cylinder hole 30)))
+
+; smooth-union blends wherever the two surfaces come close, which rounds the
+; inside corner (wanted) and also swells the outside one (not wanted).
+; Intersecting with the envelope of the two legs removes the swelling.
+(define envelope (translate (/ leg 2) 0 (/ leg 2) (box leg width leg)))
+
+(difference
+  (intersection (smooth-union fillet base wall) envelope)
+  (translate (* leg 0.68) 0 0 drill)
+  (translate 0 0 (* leg 0.68) (rotate 0 1 0 90 drill)))

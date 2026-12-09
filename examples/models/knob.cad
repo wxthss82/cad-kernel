@@ -1,0 +1,23 @@
+; A control knob: a revolved body with finger grooves and a D-shaped shaft bore.
+;   cad examples/models/knob.cad --render knob.png --view 40 35
+
+(define radius  20)
+(define height  16)
+(define grooves  9)
+(define shaft    3)   ; shaft radius
+
+(define body
+  (offset 2 (revolve (polygon 0 2  (- radius 2) 2  (- radius 5) (- height 2)  0 (- height 2)))))
+
+(define groove
+  (translate (+ radius 2.5) 0 -5 (cylinder 5 (+ height 10))))
+
+; D-bore: a round hole with one side filled back in.
+(define bore
+  (intersection
+    (translate 0 0 -1 (cylinder shaft (- height 4)))
+    (half-space 1 0 0 (* shaft 0.6))))
+
+(difference
+  (smooth-difference 2 body (circular-pattern grooves 0 0 1 groove))
+  bore)

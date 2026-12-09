@@ -1,0 +1,14 @@
+; A cup: a revolved body hollowed with (shell), opened by cutting off the top,
+; with a handle blended on.
+;   cad examples/models/cup.cad --render cup.png --view 60 30 --res 160
+
+(define wall 2.5)
+
+(define body (revolve (polygon 0 0  24 0  32 62  0 62)))
+(define handle (translate 38 0 30 (rotate 1 0 0 90 (torus 17 3.2))))
+
+(define outside (smooth-union 4 body (difference handle body)))
+
+(intersection
+  (union (shell wall body) (difference outside body))
+  (half-space 0 0 1 56))

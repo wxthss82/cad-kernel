@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>CAD 建模</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --line: #d9dde3; --text: #1d2430; --muted: #6b7686;
+    --accent: #1f6feb; --accent-soft: #e7f0ff; --ok: #1a7f37; --bad: #cf222e;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 13px/1.45 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    color: var(--text); background: var(--bg);
+    display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: 270px minmax(0, 1fr) 330px;
+    grid-template-areas: "bar bar bar" "left view right" "status status status";
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button {
+    border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 4px 10px;
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; border-color: var(--line); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  input[type=text], input[type=number], select, textarea {
+    border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px; background: #fff; width: 100%;
+  }
+  textarea { font-family: var(--mono); font-size: 12px; resize: vertical; white-space: pre; }
+  input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+
+  #bar {
+    grid-area: bar; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  #bar h1 { font-size: 14px; margin: 0 10px 0 0; }
+  #bar .sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
+  #bar label { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+
+  .side { background: var(--panel); overflow-y: auto; min-height: 0; }
+  #left { grid-area: left; border-right: 1px solid var(--line); }
+  #right { grid-area: right; border-left: 1px solid var(--line); }
+  .side h2 {
+    font-size: 12px; margin: 0; padding: 7px 10px; color: var(--muted); font-weight: 600;
+    background: var(--bg); border-bottom: 1px solid var(--line); border-top: 1px solid var(--line);
+    display: flex; justify-content: space-between;
+  }
+  .side h2:first-child { border-top: 0; }
+  .list { margin: 0; padding: 0; list-style: none; }
+  .list li {
+    display: flex; align-items: center; gap: 6px; padding: 3px 10px; cursor: pointer;
+    border-bottom: 1px solid #f0f1f4; min-height: 26px;
+  }
+  .list li:hover { background: #f6f8fb; }
+  .list li.on { background: var(--accent-soft); }
+  .list li.picked { background: #fff1dd; }
+  .list li.empty { cursor: default; color: var(--muted); }
+  .list .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list .num { font-family: var(--mono); color: var(--muted); font-size: 11px; min-width: 22px; }
+  .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 9px; padding: 0 6px; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+  .dot.bad { background: var(--bad); }
+  .scroll { max-height: 190px; overflow-y: auto; }
+  #info { padding: 8px 10px; }
+  #info table { border-collapse: collapse; width: 100%; }
+  #info td { padding: 1px 0; vertical-align: top; }
+  #info td:first-child { color: var(--muted); width: 84px; }
+  #info td:last-child { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+  #info .problem { color: var(--bad); margin: 4px 0 0; }
+
+  #view { grid-area: view; position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; background: linear-gradient(#e9eef5, #cfd7e2); touch-action: none; }
+  #hint {
+    position: absolute; left: 10px; bottom: 8px; color: #4b5666; font-size: 12px; pointer-events: none;
+    background: rgba(255,255,255,.7); padding: 2px 8px; border-radius: 4px;
+  }
+  #views { position: absolute; right: 10px; top: 8px; display: flex; gap: 4px; }
+  #views button { padding: 2px 8px; background: rgba(255,255,255,.85); }
+
+  #search { margin: 8px 10px; width: calc(100% - 20px); }
+  details.group > summary {
+    padding: 6px 10px; font-weight: 600; cursor: pointer; background: var(--bg);
+    border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-top: -1px;
+  }
+  details.op { border-bottom: 1px solid #eef0f3; }
+  details.op > summary { padding: 5px 10px 5px 18px; cursor: pointer; display: flex; gap: 8px; align-items: baseline; list-style: none; }
+  details.op > summary::-webkit-details-marker { display: none; }
+  details.op > summary::before { content: "▸"; color: var(--muted); width: 8px; }
+  details.op[open] > summary::before { content: "▾"; }
+  details.op[open] > summary { background: var(--accent-soft); }
+  details.op .api { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-left: auto; text-align: right; }
+  details.op.off > summary .name { color: var(--muted); }
+  .form { padding: 6px 10px 10px 18px; display: grid; gap: 6px; }
+  .field > span { display: block; color: var(--muted); font-size: 12px; margin-bottom: 2px; }
+  .vec { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; }
+  .check { display: flex; align-items: center; gap: 6px; }
+  .check input { width: auto; }
+  .sel { font-family: var(--mono); font-size: 12px; padding: 3px 6px; background: #fff7ea; border: 1px dashed #e3b168; border-radius: 5px; }
+  .note { color: var(--muted); font-size: 12px; }
+  .target { font-size: 12px; color: var(--muted); }
+  .target b { color: var(--text); font-weight: 600; }
+
+  #status {
+    grid-area: status; padding: 5px 10px; border-top: 1px solid var(--line); background: var(--panel);
+    display: flex; gap: 12px; min-height: 28px; align-items: center;
+  }
+  #message { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #message.error { color: var(--bad); }
+  #counts { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+</style>
+</head>
+<body>
+
+<div id="bar">
+  <h1>CAD 建模</h1>
+  <button id="undo" title="Ctrl+Z">撤销</button>
+  <button id="redo" title="Ctrl+Shift+Z">重做</button>
+  <span class="sep"></span>
+  <button id="open">打开 STEP 文件…</button>
+  <input id="file" type="file" accept=".step,.stp,.STEP,.STP" hidden>
+  <button id="saveStep" title="全部精确实体">下载 STEP</button>
+  <button id="saveStl" title="当前对象">下载 STL</button>
+  <button id="saveObj" title="当前对象">下载 OBJ</button>
+  <span class="sep"></span>
+  <label><input id="showEdges" type="checkbox" checked> 显示棱</label>
+  <label><input id="showGrid" type="checkbox" checked> 网格与坐标轴</label>
+  <label><input id="showWire" type="checkbox"> 三角形线框</label>
+</div>
+
+<div id="left" class="side">
+  <h2>对象 <span id="itemCount"></span></h2>
+  <ul id="items" class="list"></ul>
+  <h2>面 <span id="faceCount"></span></h2>
+  <div class="scroll"><ul id="faces" class="list"></ul></div>
+  <h2>棱 <span id="edgeCount"></span></h2>
+  <div class="scroll"><ul id="edges" class="list"></ul></div>
+  <h2>检查与质量属性</h2>
+  <div id="info"></div>
+</div>
+
+<div id="view">
+  <canvas id="gl"></canvas>
+  <div id="views">
+    <button data-view="iso">轴测</button><button data-view="front">前</button>
+    <button data-view="top">上</button><button data-view="right">右</button>
+    <button data-view="fit">适应窗口</button>
+  </div>
+  <div id="hint">左键拖动旋转 · 右键或 Shift+拖动平移 · 滚轮缩放 · 单击选面/棱 · Shift+单击多选 · Esc 取消选择</div>
+</div>
+
+<div id="right" class="side">
+  <h2>操作</h2>
+  <input id="search" type="text" placeholder="搜索操作或 API 名称，例如 圆角 / fillet">
+  <div id="ops"></div>
+</div>
+
+<div id="status"><span id="message">正在连接内核…</span><span id="counts"></span></div>
+
+<script>
+"use strict";
+const token = new URLSearchParams(location.search).get("t") || "";
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+
+const state = {
+  groups: [], scene: { items: [], segments: 48 }, active: 0,
+  faces: new Set(), edges: new Set(), hidden: new Set(), undo: 0, redo: 0,
+};
+const activeItem = () => state.scene.items.find((i) => i.id === state.active) || null;
+
+// ---------------------------------------------------------------- talking to the kernel
+
+function say(text, error) {
+  const m = $("message");
+  m.textContent = text;
+  m.title = text;
+  m.classList.toggle("error", !!error);
+}
+
+async function call(op, args, extra) {
+  say("正在计算…");
+  let reply;
+  try {
+    const response = await fetch("/api/op", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Cad-Token": token },
+      body: JSON.stringify(Object.assign({
+        op, item: state.active, edges: [...state.edges], faces: [...state.faces], args: args || {},
+      }, extra || {})),
+    });
+    reply = await response.json();
+  } catch (e) {
+    say("连接不上内核：cad_web 还在运行吗？", true);
+    return false;
+  }
+  if (!reply.ok) { say(reply.error, true); return false; }
+  take(reply, true);
+  say(reply.message || "完成");
+  return true;
+}
+
+// Takes the kernel's answer: the scene, and what to select.
+function take(reply, operated) {
+  const before = state.scene.items.length;
+  state.scene = reply.scene;
+  state.undo = reply.undo; state.redo = reply.redo;
+  if (reply.select) {
+    state.faces = new Set(reply.select.faces);
+    state.edges = new Set(reply.select.edges);
+  } else if (operated) {
+    state.faces.clear(); state.edges.clear();  // the numbering may have changed
+  }
+  if (reply.active) state.active = reply.active;
+  if (!activeItem()) state.active = state.scene.items.length ? state.scene.items[state.scene.items.length - 1].id : 0;
+  for (const id of [...state.hidden]) if (!state.scene.items.some((i) => i.id === id)) state.hidden.delete(id);
+  refresh();
+  if (before === 0 && state.scene.items.length) fit();
+}
+
+function refresh() {
+  drawLists(); drawInfo(); updateForms(); rebuild(); draw();
+  $("undo").disabled = !state.undo; $("redo").disabled = !state.redo;
+}
+
+// ---------------------------------------------------------------- lists
+
+const typeNames = { plane: "平面", cylinder: "圆柱面", cone: "圆锥面", sphere: "球面", torus: "环面", spline: "NURBS",
+                    line: "直线", circle: "整圆", arc: "圆弧" };
+
+function drawLists() {
+  const items = $("items"); items.textContent = "";
+  $("itemCount").textContent = state.scene.items.length || "";
+  if (!state.scene.items.length) items.appendChild(el("li", "empty", "还没有对象：在右边选一个操作创建"));
+  for (const item of state.scene.items) {
+    const li = el("li", item.id === state.active ? "on" : "");
+    const eye = el("input"); eye.type = "checkbox"; eye.checked = !state.hidden.has(item.id);
+    eye.title = "显示 / 隐藏"; eye.style.width = "auto";
+    eye.onclick = (e) => { e.stopPropagation(); };
+    eye.onchange = () => { eye.checked ? state.hidden.delete(item.id) : state.hidden.add(item.id); rebuild(); draw(); };
+    li.appendChild(eye);
+    const dot = el("span", "dot" + (item.report.ok ? "" : " bad"));
+    dot.title = item.report.ok ? "合法的闭合体" : "不是合法的闭合体";
+    li.appendChild(dot);
+    li.appendChild(el("span", "grow", item.name));
+    li.appendChild(el("span", "tag", item.kind === "body" ? (item.report.splines ? "B-Rep · NURBS" : "B-Rep") : "网格"));
+    li.title = "单击设为当前对象，双击改名";
+    li.onclick = () => activate(item.id);
+    li.ondblclick = () => {
+      const name = prompt("对象的新名称", item.name);
+      if (name && name.trim()) { state.active = item.id; call("rename", { name: name.trim() }); }
+    };
+    items.appendChild(li);
+  }
+
+  const item = activeItem();
+  const faces = $("faces"), edges = $("edges");
+  faces.textContent = ""; edges.textContent = "";
+  const body = item && item.kind === "body" ? item : null;
+  $("faceCount").textContent = body ? (state.faces.size ? state.faces.size + " / " : "") + body.faces.length : "";
+  $("edgeCount").textContent = body ? (state.edges.size ? state.edges.size + " / " : "") + body.edges.length : "";
+  if (!body) {
+    faces.appendChild(el("li", "empty", item ? "网格没有带名称的面" : "—"));
+    edges.appendChild(el("li", "empty", item ? "网格没有棱" : "—"));
+    return;
+  }
+  const more = (e) => e.shiftKey || e.metaKey || e.ctrlKey;
+  body.faces.forEach((face, i) => {
+    const li = el("li", state.faces.has(i) ? "picked" : "");
+    li.appendChild(el("span", "num", "#" + i));
+    li.appendChild(el("span", "grow", face.name || "(未命名)"));
+    li.appendChild(el("span", "tag", typeNames[face.type] || face.type));
+    li.title = "单击选中，Shift+单击多选，双击改名";
+    li.onclick = (e) => { if (!more(e)) state.edges.clear(); pick(state.faces, i, more(e)); refresh(); };
+    li.ondblclick = () => {
+      const name = prompt("面 #" + i + " 的新名称", face.name);
+      if (name !== null) call("renameFace", { name }, { faces: [i] });
+    };
+    faces.appendChild(li);
+  });
+  body.edges.forEach((edge, i) => {
+    const li = el("li", state.edges.has(i) ? "picked" : "");
+    li.appendChild(el("span", "num", "#" + i));
+    li.appendChild(el("span", "grow", typeNames[edge.type] || edge.type));
+    li.appendChild(el("span", "tag", edge.sharp ? "尖棱" : "光滑"));
+    li.title = "单击选中，Shift+单击多选";
+    li.onclick = (e) => { if (!more(e)) state.faces.clear(); pick(state.edges, i, more(e)); refresh(); };
+    edges.appendChild(li);
+  });
+}
+
+function pick(set, index, add) {
+  if (add) { set.has(index) ? set.delete(index) : set.add(index); return; }
+  const only = set.size === 1 && set.has(index);
+  set.clear();
+  if (!only) set.add(index);
+}
+
+function activate(id) {
+  if (state.active !== id) { state.active = id; state.faces.clear(); state.edges.clear(); }
+  refresh();
+}
+
+const fmt = (v) => (v === null || v === undefined) ? "—"
+  : (Math.abs(v) >= 1e6 || (v !== 0 && Math.abs(v) < 1e-4) ? v.toExponential(5) : String(+v.toPrecision(9)));
+
+function drawInfo() {
+  const box = $("info"); box.textContent = "";
+  const item = activeItem();
+  if (!item) { box.appendChild(el("div", "note", "选中一个对象后，这里显示拓扑检查 (validate) 和质量属性 (massProperties)。")); return; }
+  const table = el("table");
+  const row = (k, v) => { const tr = el("tr"); tr.appendChild(el("td", "", k)); tr.appendChild(el("td", "", v)); table.appendChild(tr); };
+  const r = item.report;
+  row("名称", item.name);
+  if (item.kind === "body") {
+    row("检查", r.ok ? "合法的闭合实体" : "不合法");
+    row("拓扑", `${r.faces} 面 · ${r.edges} 棱 · ${r.vertices} 顶点 · ${r.loops} 环`);
+    row("壳 / 亏格", `${r.shells} / ${r.genus < 0 ? "—" : r.genus}`);
+  } else {
+    row("检查", r.ok ? "水密网格" : `有开口 (${r.boundaryEdges} 条边界边, ${r.nonManifoldEdges} 条非流形边)`);
+    row("三角形", String(r.triangles));
+    row("块 / 亏格", `${r.components} / ${r.genus < 0 ? "—" : r.genus}`);
+  }
+  if (item.mass) {
+    const m = item.mass;
+    row("体积", fmt(m.volume));
+    row("表面积", fmt(m.area));
+    row("质心", m.centroid.map(fmt).join(", "));
+    row("惯量 xx yy zz", m.inertia.slice(0, 3).map(fmt).join(", "));
+    row("惯量 xy xz yz", m.inertia.slice(3).map(fmt).join(", "));
+  }
+  box.appendChild(table);
+  for (const p of (r.problems || [])) box.appendChild(el("div", "problem", "• " + p));
+}
+
+// ---------------------------------------------------------------- operation forms
+
+const forms = [];
+
+function buildOps() {
+  const root = $("ops"); root.textContent = "";
+  let count = 0;
+  state.groups.forEach((group, g) => {
+    const box = el("details", "group"); box.open = g < 1;
+    box.appendChild(el("summary", "", group.group + "  (" + group.ops.length + ")"));
+    for (const op of group.ops) { box.appendChild(buildOp(op)); ++count; }
+    root.appendChild(box);
+  });
+  $("counts").textContent = count + " 项操作";
+}
+
+function buildOp(op) {
+  const node = el("details", "op");
+  node.dataset.op = op.id;
+  const summary = el("summary");
+  summary.appendChild(el("span", "name", op.label));
+  summary.appendChild(el("span", "api", op.api));
+  node.appendChild(summary);
+  const form = el("div", "form");
+  const target = el("div", "target"); form.appendChild(target);
+  const readers = [], refreshers = [];
+  for (const p of op.params) {
+    const field = el("label", "field");
+    if (p.type !== "bool") field.appendChild(el("span", "", p.label));
+    if (p.type === "vec3") {
+      const wrap = el("div", "vec");
+      const inputs = [0, 1, 2].map((k) => { const i = el("input"); i.type = "number"; i.step = "any"; i.value = p.value[k]; wrap.appendChild(i); return i; });
+      field.appendChild(wrap);
+      readers.push((args) => { args[p.name] = inputs.map((i) => Number(i.value)); });
+    } else if (p.type === "num" || p.type === "int") {
+      const i = el("input"); i.type = "number"; i.step = p.type === "int" ? "1" : "any"; i.value = p.value;
+      field.appendChild(i);
+      readers.push((args) => { args[p.name] = Number(i.value); });
+    } else if (p.type === "text") {
+      const t = el("textarea"); t.rows = p.rows || Math.min(6, Math.max(2, String(p.value).split("\n").length)); t.value = p.value; t.spellcheck = false;
+      field.appendChild(t);
+      readers.push((args) => { args[p.name] = t.value; });
+    } else if (p.type === "line") {
+      const i = el("input"); i.type = "text"; i.value = p.value; i.spellcheck = false;
+      field.appendChild(i);
+      readers.push((args) => { args[p.name] = i.value; });
+    } else if (p.type === "bool") {
+      field.className = "check";
+      const i = el("input"); i.type = "checkbox"; i.checked = !!p.value;
+      field.appendChild(i); field.appendChild(el("span", "", p.label));
+      readers.push((args) => { args[p.name] = i.checked; });
+    } else if (p.type === "item") {
+      const s = el("select"); field.appendChild(s);
+      readers.push((args) => { args[p.name] = Number(s.value) || 0; });
+      refreshers.push(() => {
+        const keep = s.value; s.textContent = "";
+        const kind = op.target === "mesh" ? "mesh" : "body";
+        for (const item of state.scene.items) {
+          if (item.id === state.active || item.kind !== kind) continue;
+          const o = el("option", "", item.name); o.value = item.id; s.appendChild(o);
+        }
+        if ([...s.options].some((o) => o.value === keep)) s.value = keep;
+        if (!s.options.length) { const o = el("option", "", "(没有别的" + (kind === "mesh" ? "网格" : "实体") + ")"); o.value = "0"; s.appendChild(o); }
+      });
+    } else if (p.type === "edges" || p.type === "faces") {
+      const s = el("div", "sel"); field.appendChild(s);
+      refreshers.push(() => {
+        const set = p.type === "edges" ? state.edges : state.faces;
+        const unit = p.type === "edges" ? "条棱" : "个面";
+        s.textContent = set.size ? "已选 " + set.size + " " + unit + ": #" + [...set].sort((a, b) => a - b).join(" #")
+                                 : "未选：在视图或左边列表里单击" + (p.type === "edges" ? "棱" : "面");
+      });
+    }
+    form.appendChild(field);
+  }
+  if (op.hint) form.appendChild(el("div", "note", op.hint));
+  const go = el("button", "primary", "执行 " + op.label);
+  go.onclick = async () => {
+    const args = {};
+    for (const read of readers) read(args);
+    go.disabled = true;
+    await call(op.id, args);
+    go.disabled = false;
+  };
+  form.appendChild(go);
+  node.appendChild(form);
+  forms.push({ refresh: () => {
+    const item = activeItem();
+    const fits = op.target === "none" || (item && (op.target === "any" || op.target === item.kind));
+    node.classList.toggle("off", !fits);
+    target.textContent = "";
+    if (op.target === "none") {
+      target.textContent = op.params.some((p) => p.type === "line" && p.name === "path") ? "路径相对于 cad_web 启动时的目录" : "新建对象，不需要先选中";
+    } else {
+      target.appendChild(document.createTextNode("作用于当前对象: "));
+      target.appendChild(el("b", "", item ? item.name : "(未选)"));
+      if (!fits) target.appendChild(document.createTextNode(op.target === "body" ? " — 需要精确实体" : op.target === "mesh" ? " — 需要网格" : " — 先选中一个对象"));
+    }
+    for (const f of refreshers) f();
+  } });
+  return node;
+}
+
+function updateForms() { for (const f of forms) f.refresh(); }
+
+$("search").oninput = () => {
+  const q = $("search").value.trim().toLowerCase();
+  for (const group of document.querySelectorAll("details.group")) {
+    let any = false;
+    for (const node of group.querySelectorAll("details.op")) {
+      const hit = !q || node.querySelector("summary").textContent.toLowerCase().includes(q);
+      node.style.display = hit ? "" : "none";
+      any = any || hit;
+    }
+    group.style.display = any ? "" : "none";
+    if (q) group.open = any;
+  }
+};
+
+// ---------------------------------------------------------------- view
+
+const canvas = $("gl");
+const gl = canvas.getContext("webgl", { antialias: true });
+const camera = { target: [0, 0, 0], distance: 80, yaw: -0.9, pitch: 0.5 };
+let program = null;
+const buffers = { tris: null, lines: null, top: null, nTris: 0, nLines: 0, nTop: 0 };
+let matrices = {};
+
+const shaderSource = {
+  vertex: `attribute vec3 position; attribute vec3 normal; attribute vec3 color;
+           uniform mat4 viewProj; uniform vec3 toEye; uniform float lit;
+           varying vec3 shade;
+           void main() {
+             float d = abs(dot(normalize(normal + vec3(1e-9)), toEye));
+             shade = color * mix(1.0, 0.42 + 0.58 * d, lit);
+             gl_Position = viewProj * vec4(position, 1.0);
+           }`,
+  fragment: `precision mediump float; varying vec3 shade;
+             void main() { gl_FragColor = vec4(shade, 1.0); }`,
+};
+
+function setupGl() {
+  if (!gl) { say("这个浏览器没有 WebGL，无法显示三维视图", true); return; }
+  const compile = (type, source) => {
+    const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  program = gl.createProgram();
+  gl.attachShader(program, compile(gl.VERTEX_SHADER, shaderSource.vertex));
+  gl.attachShader(program, compile(gl.FRAGMENT_SHADER, shaderSource.fragment));
+  gl.linkProgram(program); gl.useProgram(program);
+  for (const name of ["tris", "lines", "top"]) buffers[name] = gl.createBuffer();
+  gl.enable(gl.DEPTH_TEST);
+}
+
+// Column-major 4x4 matrices.
+const mul = (a, b) => { const o = new Float32Array(16);
+  for (let c = 0; c < 4; ++c) for (let r = 0; r < 4; ++r) { let s = 0; for (let k = 0; k < 4; ++k) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; }
+  return o; };
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const scl = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+function cameraFrame() {
+  const cp = Math.cos(camera.pitch), sp = Math.sin(camera.pitch);
+  const back = [cp * Math.cos(camera.yaw), cp * Math.sin(camera.yaw), sp];  // from target to eye; z is up
+  const eye = add(camera.target, scl(back, camera.distance));
+  const right = unit(cross([0, 0, 1], back));
+  const up = cross(back, right);
+  return { eye, back, right, up };
+}
+
+function updateMatrices() {
+  const { eye, back, right, up } = cameraFrame();
+  const view = new Float32Array([right[0], up[0], back[0], 0, right[1], up[1], back[1], 0, right[2], up[2], back[2], 0,
+                                 -dot(right, eye), -dot(up, eye), -dot(back, eye), 1]);
+  const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+  const near = camera.distance / 200, far = camera.distance * 200, f = 1 / Math.tan(0.35);
+  const proj = new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]);
+  matrices = { viewProj: mul(proj, view), eye, back, right, up, f, aspect };
+}
+
+const palette = [[0.56, 0.68, 0.86], [0.62, 0.80, 0.66], [0.86, 0.74, 0.55], [0.74, 0.66, 0.86], [0.56, 0.80, 0.82], [0.86, 0.64, 0.66]];
+const pickColor = [0.98, 0.60, 0.10];
+
+// Every triangle and edge of the visible objects, with the object and face
+// it belongs to: drawn from here, and picked from here.
+let soup = { tris: [], edges: [] };
+
+function rebuild() {
+  if (!gl) return;
+  const tri = [], line = [], top = [];
+  soup = { tris: [], edges: [] };
+  const wire = $("showWire").checked;
+  const segment = (into, p, q, c) => into.push(p[0], p[1], p[2], 0, 0, 0, c[0], c[1], c[2], q[0], q[1], q[2], 0, 0, 0, c[0], c[1], c[2]);
+  state.scene.items.forEach((item, n) => {
+    if (state.hidden.has(item.id)) return;
+    const isActive = item.id === state.active;
+    const base = item.kind === "mesh" ? [0.72, 0.74, 0.78] : palette[n % palette.length];
+    const tint = isActive ? base : base.map((c) => 0.55 * c + 0.38);
+    const addFace = (coords, faceIndex, color) => {
+      for (let i = 0; i + 8 < coords.length; i += 9) {
+        const a = [coords[i], coords[i + 1], coords[i + 2]], b = [coords[i + 3], coords[i + 4], coords[i + 5]], c = [coords[i + 6], coords[i + 7], coords[i + 8]];
+        const nrm = cross(sub(b, a), sub(c, a));
+        for (const p of [a, b, c]) tri.push(p[0], p[1], p[2], nrm[0], nrm[1], nrm[2], color[0], color[1], color[2]);
+        soup.tris.push({ a, b, c, item: item.id, face: faceIndex });
+        if (wire) { const g = [0.35, 0.4, 0.48]; segment(line, a, b, g); segment(line, b, c, g); segment(line, c, a, g); }
+      }
+    };
+    if (item.kind === "mesh") {
+      addFace(item.tris, -1, tint);
+      return;
+    }
+    item.faces.forEach((face, f) => addFace(face.tris, f, isActive && state.faces.has(f) ? pickColor : tint));
+    if (!$("showEdges").checked) return;
+    item.edges.forEach((edge, e) => {
+      const picked = isActive && state.edges.has(e);
+      const color = picked ? [1.0, 0.2, 0.05] : edge.sharp ? [0.10, 0.13, 0.18] : [0.45, 0.50, 0.58];
+      const pts = edge.pts, segs = [];
+      for (let i = 0; i + 5 < pts.length; i += 3) {
+        const p = [pts[i], pts[i + 1], pts[i + 2]], q = [pts[i + 3], pts[i + 4], pts[i + 5]];
+        segment(picked ? top : line, p, q, color);
+        segs.push([p, q]);
+      }
+      soup.edges.push({ segs, item: item.id, edge: e });
+    });
+  });
+  if ($("showGrid").checked) {
+    const size = gridSize(), step = size / 10, g = [0.70, 0.74, 0.80];
+    for (let i = -10; i <= 10; ++i) {
+      segment(line, [i * step, -size, 0], [i * step, size, 0], g);
+      segment(line, [-size, i * step, 0], [size, i * step, 0], g);
+    }
+    segment(top, [0, 0, 0], [size * 0.5, 0, 0], [0.85, 0.15, 0.15]);
+    segment(top, [0, 0, 0], [0, size * 0.5, 0], [0.15, 0.6, 0.15]);
+    segment(top, [0, 0, 0], [0, 0, size * 0.5], [0.15, 0.3, 0.9]);
+  }
+  const load = (buffer, data) => { gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW); };
+  load(buffers.tris, tri); load(buffers.lines, line); load(buffers.top, top);
+  buffers.nTris = tri.length / 9; buffers.nLines = line.length / 9; buffers.nTop = top.length / 9;
+}
+
+function bounds() {
+  let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const t of soup.tris) for (const p of [t.a, t.b, t.c]) for (let k = 0; k < 3; ++k) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
+  if (lo[0] === Infinity) { lo = [-10, -10, -10]; hi = [10, 10, 10]; }
+  return { lo, hi };
+}
+
+function gridSize() {
+  const { lo, hi } = bounds();
+  const reach = Math.max(Math.abs(lo[0]), Math.abs(lo[1]), Math.abs(hi[0]), Math.abs(hi[1]), 1) * 1.3;
+  const power = Math.pow(10, Math.floor(Math.log10(reach)));
+  return Math.ceil(reach / power) * power;
+}
+
+function fit() {
+  const { lo, hi } = bounds();
+  camera.target = scl(add(lo, hi), 0.5);
+  camera.distance = Math.max(1e-3, Math.hypot(...sub(hi, lo))) * 1.5;
+  draw();
+}
+
+function draw() {
+  if (!gl || !program) return;
+  const ratio = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(canvas.clientWidth * ratio)), h = Math.max(1, Math.round(canvas.clientHeight * ratio));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  updateMatrices();
+  gl.uniformMatrix4fv(gl.getUniformLocation(program, "viewProj"), false, matrices.viewProj);
+  gl.uniform3fv(gl.getUniformLocation(program, "toEye"), unit(add(matrices.back, add(scl(matrices.up, 0.35), scl(matrices.right, 0.25)))));
+  const bind = (buffer) => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    ["position", "normal", "color"].forEach((name, k) => {
+      const at = gl.getAttribLocation(program, name);
+      if (at < 0) return;
+      gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, 3, gl.FLOAT, false, 36, k * 12);
+    });
+  };
+  const lit = gl.getUniformLocation(program, "lit");
+  gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
+  gl.uniform1f(lit, 1); bind(buffers.tris); gl.drawArrays(gl.TRIANGLES, 0, buffers.nTris);
+  gl.disable(gl.POLYGON_OFFSET_FILL);
+  gl.uniform1f(lit, 0); bind(buffers.lines); gl.drawArrays(gl.LINES, 0, buffers.nLines);
+  gl.disable(gl.DEPTH_TEST); bind(buffers.top); gl.drawArrays(gl.LINES, 0, buffers.nTop); gl.enable(gl.DEPTH_TEST);
+}
+
+// ---- picking
+
+function project(p) {
+  const m = matrices.viewProj;
+  const x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+  const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+  return w <= 0 ? null : [(x / w * 0.5 + 0.5) * canvas.clientWidth, (0.5 - y / w * 0.5) * canvas.clientHeight];
+}
+
+function rayAt(px, py) {
+  const x = (px / canvas.clientWidth * 2 - 1) * matrices.aspect / matrices.f, y = (1 - py / canvas.clientHeight * 2) / matrices.f;
+  return { origin: matrices.eye, dir: unit(add(add(scl(matrices.right, x), scl(matrices.up, y)), scl(matrices.back, -1))) };
+}
+
+function hitAt(px, py) {
+  updateMatrices();
+  const ray = rayAt(px, py);
+  let face = null, faceT = Infinity;
+  for (const t of soup.tris) {
+    const e1 = sub(t.b, t.a), e2 = sub(t.c, t.a), p = cross(ray.dir, e2), det = dot(e1, p);
+    if (Math.abs(det) < 1e-14) continue;
+    const s = sub(ray.origin, t.a), u = dot(s, p) / det;
+    if (u < 0 || u > 1) continue;
+    const q = cross(s, e1), v = dot(ray.dir, q) / det;
+    if (v < 0 || u + v > 1) continue;
+    const d = dot(e2, q) / det;
+    if (d > 0 && d < faceT) { faceT = d; face = t; }
+  }
+  let edge = null, best = 7;  // pixels
+  for (const e of soup.edges) {
+    for (const [a, b] of e.segs) {
+      const pa = project(a), pb = project(b);
+      if (!pa || !pb) continue;
+      const dx = pb[0] - pa[0], dy = pb[1] - pa[1], len = dx * dx + dy * dy;
+      const k = len ? Math.max(0, Math.min(1, ((px - pa[0]) * dx + (py - pa[1]) * dy) / len)) : 0;
+      const dist = Math.hypot(px - pa[0] - k * dx, py - pa[1] - k * dy);
+      if (dist >= best) continue;
+      const depth = dot(sub(add(a, scl(sub(b, a), k)), ray.origin), ray.dir);
+      if (depth > faceT + camera.distance * 0.01) continue;  // behind what is seen there
+      best = dist; edge = e;
+    }
+  }
+  return edge ? { item: edge.item, edge: edge.edge } : face ? { item: face.item, face: face.face } : null;
+}
+
+function clickAt(px, py, more) {
+  const hit = hitAt(px, py);
+  if (!hit) { if (!more) { state.faces.clear(); state.edges.clear(); refresh(); } return; }
+  if (hit.item !== state.active) { state.active = hit.item; state.faces.clear(); state.edges.clear(); }
+  if (hit.edge !== undefined) { if (!more) state.faces.clear(); pick(state.edges, hit.edge, more); }
+  else if (hit.face >= 0) { if (!more) state.edges.clear(); pick(state.faces, hit.face, more); }
+  refresh();
+}
+
+// ---- mouse
+
+let drag = null;
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+canvas.addEventListener("pointerdown", (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  drag = { x: e.clientX, y: e.clientY, moved: 0, pan: e.button === 2 || e.button === 1 || e.shiftKey, button: e.button };
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
+  if (drag.moved < 4) return;
+  if (drag.pan) {
+    const { right, up } = cameraFrame();
+    const k = camera.distance * 2 * Math.tan(0.35) / Math.max(1, canvas.clientHeight);
+    camera.target = add(camera.target, add(scl(right, -dx * k), scl(up, dy * k)));
+  } else {
+    camera.yaw -= dx * 0.008;
+    camera.pitch = Math.max(-1.55, Math.min(1.55, camera.pitch + dy * 0.008));
+  }
+  draw();
+});
+canvas.addEventListener("pointerup", (e) => {
+  if (drag && drag.moved < 4 && drag.button === 0) {
+    const box = canvas.getBoundingClientRect();
+    clickAt(e.clientX - box.left, e.clientY - box.top, e.shiftKey || e.metaKey || e.ctrlKey);
+  }
+  drag = null;
+});
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  camera.distance *= Math.exp(e.deltaY * 0.0012);
+  draw();
+}, { passive: false });
+window.addEventListener("resize", draw);
+
+for (const button of document.querySelectorAll("#views button")) {
+  button.onclick = () => {
+    const v = button.dataset.view;
+    if (v === "fit") return fit();
+    [camera.yaw, camera.pitch] = { iso: [-0.9, 0.5], front: [-Math.PI / 2, 0], top: [-Math.PI / 2, 1.55], right: [0, 0] }[v];
+    draw();
+  };
+}
+for (const id of ["showEdges", "showGrid", "showWire"]) $(id).onchange = () => { rebuild(); draw(); };
+
+// ---------------------------------------------------------------- toolbar
+
+$("undo").onclick = () => call("undo");
+$("redo").onclick = () => call("redo");
+$("open").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  const file = $("file").files[0];
+  if (!file) return;
+  await call("uploadStep", { text: await file.text() });
+  $("file").value = "";
+  fit();
+};
+const download = (kind, item) => { location.href = `/api/download?kind=${kind}&item=${item}&t=${encodeURIComponent(token)}`; };
+$("saveStep").onclick = () => state.scene.items.some((i) => i.kind === "body") ? download("step", 0) : say("没有可写的精确实体", true);
+$("saveStl").onclick = () => state.active ? download("stl", state.active) : say("先选中一个对象", true);
+$("saveObj").onclick = () => state.active ? download("obj", state.active) : say("先选中一个对象", true);
+
+window.addEventListener("keydown", (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !typing) { e.preventDefault(); call(e.shiftKey ? "redo" : "undo"); }
+  if (e.key === "Escape" && !typing) { state.faces.clear(); state.edges.clear(); refresh(); }
+});
+
+// ---------------------------------------------------------------- start
+
+(async function start() {
+  try {
+    setupGl();
+    const headers = { "X-Cad-Token": token };
+    const ops = await fetch("/api/ops", { headers });
+    if (!ops.ok) throw new Error("地址里缺少本次运行的口令 (?t=…)：请用 cad_web 打印出来的完整地址打开");
+    state.groups = await ops.json();
+    buildOps();
+    take(await (await fetch("/api/scene", { headers })).json(), false);
+    fit();
+    say("就绪：在右边选一个操作开始，例如“基本体 → 长方体”");
+  } catch (e) {
+    say(e.message, true);
+  }
+})();
+</script>
+</body>
+</html>
