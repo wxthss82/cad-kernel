@@ -2726,6 +2726,50 @@ TEST(nurbs_welding_loops_drawn_finer_than_the_tolerance) {
     }
 }
 
+TEST(nurbs_booleans_with_cornered_prisms) {
+    // A three-pointed star pushed into a block. Its prism has a flat wall
+    // for every side of the outline: one wall round all the corners would
+    // be a creased surface. Each wall meets the face of the block in a
+    // straight line given by its two ends, which lie a whole wall apart:
+    // such a step used to be taken for a jump over a seam and left out, so
+    // that most of the star's outline never cut the block.
+    std::vector<Vec3> outline;
+    for (int k = 0; k < 6; ++k) {
+        const double angle = kPi / 6.0 + k * kPi / 3.0, reach = k % 2 == 0 ? 11.0 : 57.0;
+        for (const double side : {-1.0, 1.0}) {
+            const double a = angle + side * 2.5 / reach;
+            outline.push_back({-40.0, reach * std::cos(a), 33.0 + reach * std::sin(a)});
+        }
+    }
+    double area = 0.0;  // of the outline, by the shoelace formula
+    for (std::size_t i = 0; i < outline.size(); ++i) {
+        const Vec3& p = outline[i];
+        const Vec3& q = outline[(i + 1) % outline.size()];
+        area += 0.5 * (p.y * (q.z - 33.0) - q.y * (p.z - 33.0));
+    }
+    outline.push_back(outline.front());
+    const nurbs::Shell star = nurbs::prism(nurbs::uniform(1, outline), Vec3{70, 0, 0});
+    CHECK(star.closed());
+    CHECK(star.faces.size() == 14);  // twelve walls and two ends
+    CHECK_NEAR(star.volume(), area * 70.0, 1e-6 * area * 70.0);
+    // (A smooth outline still gets one wall.)
+    CHECK(nurbs::prism(nurbs::circle({0, 0, 0}, {1, 0, 0}, 5.0), Vec3{3, 0, 0}).faces.size() == 3);
+
+    const Vec3 c[8] = {{0, -90, -70}, {200, -90, -70}, {0, 110, -70}, {200, 110, -70},
+                       {0, -90, 130}, {200, -90, 130}, {0, 110, 130}, {200, 110, 130}};
+    const int sides[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 4, 5}, {2, 3, 6, 7}, {0, 2, 4, 6}, {1, 3, 5, 7}};
+    std::vector<nurbs::TrimmedSurface> plates;
+    for (const auto& q : sides) plates.push_back(nurbs::trimmed(nurbs::bilinear(c[q[0]], c[q[1]], c[q[2]], c[q[3]])));
+    const nurbs::Shell block = nurbs::sew(std::move(plates));
+    CHECK(block.closed());
+    const nurbs::Carved carved = nurbs::carve(block, star);
+    CHECK(carved.piece.closed());
+    CHECK(carved.rest.closed());
+    CHECK(carved.piece.faces.size() == 14);
+    CHECK_NEAR(carved.piece.volume(), area * 30.0, 1e-5 * area * 30.0);
+    CHECK_NEAR(carved.piece.volume() + carved.rest.volume(), block.volume(), 1e-7 * block.volume());
+}
+
 TEST(nurbs_rounded_edges_of_shells) {
     // A block with a blind round hole. The rim of the hole sticks out:
     // rounding it takes away a ring whose section is a square corner less a

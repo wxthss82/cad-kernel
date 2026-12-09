@@ -461,11 +461,25 @@ int build(const std::string& directory, bool draft) {
                                         {3560, 700, 800}, {3640, 700, 1075}, {1330, 700, 1075}};
         const nurbs::Shell slab = nurbs::prism(rounded(outline, 40.0), kY * 400.0);
         const nurbs::Shell parting = box({2330, 600, 100}, {1700, 600, 1100});
+        // A handle on each door: a bar below the window, flush with the
+        // door and as deep as the outer 50 mm or so of it.
+        const auto handleAt = [&](double x) {
+            const std::vector<Vec3> bar{{x, 850, 942}, {x + 190, 850, 942}, {x + 190, 850, 974}, {x, 850, 974}};
+            return nurbs::prism(rounded(bar, 13.0), kY * 300.0);
+        };
+        const nurbs::Shell handleFront = handleAt(2085.0), handleRear = handleAt(3225.0);
+        const Vec3 chrome{0.86, 0.87, 0.88};
         nurbs::Shell left = take(slab, "doors left");
-        addPiece("rear door left", carve(left, parting, "rear door left"), paint);
+        nurbs::Shell rearLeft = carve(left, parting, "rear door left");
+        addPiece("door handle rear left", carve(rearLeft, handleRear, "door handle rear left"), chrome);
+        addPiece("door handle front left", carve(left, handleFront, "door handle front left"), chrome);
+        addPiece("rear door left", rearLeft, paint);
         addPiece("front door left", left, paint);
         nurbs::Shell right = take(slab.mirrored(kY), "doors right");
-        addPiece("rear door right", carve(right, parting.mirrored(kY), "rear door right"), paint);
+        nurbs::Shell rearRight = carve(right, parting.mirrored(kY), "rear door right");
+        addPiece("door handle rear right", carve(rearRight, handleRear.mirrored(kY), "door handle rear right"), chrome);
+        addPiece("door handle front right", carve(right, handleFront.mirrored(kY), "door handle front right"), chrome);
+        addPiece("rear door right", rearRight, paint);
         addPiece("front door right", right, paint);
     }
     // Lamps and grille, each an outline seen from the front or from behind,
@@ -492,7 +506,22 @@ int build(const std::string& directory, bool draft) {
         nurbs::Shell grille = take(nurbs::prism(rounded(grilleOutline, 45.0), Vec3{200, 0, 0}), "grille");
         const nurbs::Shell badge =
             nurbs::prism(nurbs::circle({-40, 0, 533}, {1, 0, 0}, 64.0), Vec3{100, 0, 0}).rotated({0, 0, 533}, {1, 0, 0}, 0.4);
-        addPiece("star", carve(grille, badge, "star"), chrome);
+        nurbs::Shell disc = carve(grille, badge, "badge");
+        // The star: three points, one straight up, cut half as deep as the
+        // badge. Its points and the notches between them are 5 mm wide
+        // and not sharp: the outline has to cross the middle of the car,
+        // where the halves of the body meet, and not turn a corner on it.
+        std::vector<Vec3> starOutline;
+        for (int k = 0; k < 6; ++k) {
+            const double angle = kPi / 6.0 + k * kPi / 3.0, reach = k % 2 == 0 ? 11.0 : 57.0;
+            for (const double side : {-1.0, 1.0}) {
+                const double a = angle + side * 2.5 / reach;
+                starOutline.push_back({-40, reach * std::cos(a), 533 + reach * std::sin(a)});
+            }
+        }
+        starOutline.push_back(starOutline.front());
+        addPiece("star", carve(disc, nurbs::prism(nurbs::uniform(1, starOutline), Vec3{70, 0, 0}), "star"), chrome);
+        addPiece("badge", disc, {0.16, 0.17, 0.19});
         addPiece("grille", grille, black);
     }
     // Bonnet and boot lid: cut from above, down to a level clear above

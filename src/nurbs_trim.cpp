@@ -594,6 +594,20 @@ Mesh2 meshOf(const TrimmedSurface& piece, int perSpanU, int perSpanV, const char
 // for a surface of few spans, fewer when there are many spans anyway.
 int cellsFor(int spans) { return std::clamp((32 + spans - 1) / std::max(spans, 1), 2, 8); }
 
+// Whether a step along an intersection curve goes over the seam of a
+// closed surface: the parameters jump more than half way across while the
+// points stay together. A long step is not enough to tell: two flat faces
+// meet in a straight line that is given by its two ends, a whole face
+// apart. Over a seam the surface half way between the parameters is on its
+// far side; along a straight line it is half way between the points.
+bool overSeam(const Surface& surface, const Frame& frame, const std::pair<double, double>& uvA,
+              const std::pair<double, double>& uvB, const Vec3& a, const Vec3& b) {
+    const P2 p = frame.toUnit(uvA), q = frame.toUnit(uvB);
+    if (std::max(std::abs(p.x - q.x), std::abs(p.y - q.y)) <= 0.5) return false;
+    const Vec3 between = surface.at(0.5 * (uvA.first + uvB.first), 0.5 * (uvA.second + uvB.second));
+    return (between - (a + b) * 0.5).length() > 0.25 * (b - a).length();
+}
+
 // Splits what an intersection gives (points with parameters on one
 // surface) into runs that stay together in the parameters: a curve over a
 // seam comes as two points at one place, and is broken between them.
@@ -608,7 +622,8 @@ void pathsOf(const Surface& surface, const std::vector<Vec3>& points, const UvPa
         const P2 a = frame.toUnit(uv[i]);
         const P2 b = frame.toUnit(uv[j]);
         const double jump = std::max(std::abs(a.x - b.x), std::abs(a.y - b.y));
-        return jump > 0.5 || ((points[i] - points[j]).length() <= 1e-9 * size && jump > 1e-6);
+        return overSeam(surface, frame, uv[i], uv[j], points[i], points[j]) ||
+               ((points[i] - points[j]).length() <= 1e-9 * size && jump > 1e-6);
     };
     std::vector<std::size_t> after;  // a new run starts after these points
     for (std::size_t i = 0; i + 1 < n; ++i) {
@@ -2103,8 +2118,8 @@ Sorted sorted(const Shell& a, const Shell& b, const SectionOptions& options) {
                     const P2 a0 = frameA.toUnit(curve.uvA[k]), a1 = frameA.toUnit(curve.uvA[j]);
                     const P2 b0 = frameB.toUnit(curve.uvB[k]), b1 = frameB.toUnit(curve.uvB[j]);
                     // Over a seam of either surface: two points at one place.
-                    if (std::max({std::abs(a1.x - a0.x), std::abs(a1.y - a0.y), std::abs(b1.x - b0.x),
-                                  std::abs(b1.y - b0.y)}) > 0.5 ||
+                    if (overSeam(a.faces[fa].surface, frameA, curve.uvA[k], curve.uvA[j], curve.points[k], curve.points[j]) ||
+                        overSeam(b.faces[fb].surface, frameB, curve.uvB[k], curve.uvB[j], curve.points[k], curve.points[j]) ||
                         (curve.points[j] - curve.points[k]).length() <= 1e-12 * size) {
                         continue;
                     }
@@ -2617,7 +2632,27 @@ Shell prism(const Curve& outline, const Vec3& along) {
     base.pop_back();  // the same as the first
     std::vector<Vec3> top = base;
     for (Vec3& p : top) p = p + along;
-    return sew({trimmed(extrude(outline, along)), flat(base), flat(top)});
+    // A wall for each smooth stretch of the outline. One surface round a
+    // corner has a crease, and a line where it meets another surface
+    // cannot be followed across a crease.
+    std::vector<TrimmedSurface> faces;
+    Curve rest = outline;
+    const double range = outline.knots.back() - outline.knots.front();
+    for (std::size_t k = static_cast<std::size_t>(outline.degree) + 1; k + 1 < outline.knots.size() - static_cast<std::size_t>(outline.degree); ++k) {
+        const double t = outline.knots[k];
+        if (t == outline.knots[k - 1] || !(t > rest.knots.front()) || !(t < rest.knots.back())) continue;
+        const Vec3 here = outline.at(t);
+        const Vec3 before = (here - outline.at(t - 1e-6 * range)).normalized();
+        const Vec3 after = (outline.at(t + 1e-6 * range) - here).normalized();
+        if (dot(before, after) > 0.99996) continue;  // within half a degree: no corner
+        std::pair<Curve, Curve> parts = rest.split(t);
+        faces.push_back(trimmed(extrude(parts.first, along)));
+        rest = std::move(parts.second);
+    }
+    faces.push_back(trimmed(extrude(rest, along)));
+    faces.push_back(flat(base));
+    faces.push_back(flat(top));
+    return sew(std::move(faces));
 }
 
 }  // namespace cad::nurbs
