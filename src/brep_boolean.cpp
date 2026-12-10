@@ -121,6 +121,10 @@ struct Curve3 {
     Vec3 origin;
     Vec3 dir;
     double radius = 0.0;
+    // Lines: the stretch, in mm along dir from origin, outside which the
+    // line cannot lie on the faces it was cut from (unbounded when unknown).
+    double from = -std::numeric_limits<double>::infinity();
+    double to = std::numeric_limits<double>::infinity();
 };
 
 struct Axis {
@@ -936,6 +940,27 @@ std::vector<Curve3> cutCurves(const FaceInfo& info, const Context& ctx) {
         for (std::size_t k = curves.size(); k-- > already;) {
             if (curveMisses(curves[k], info, ctx.tol) || curveMisses(curves[k], g, ctx.tol)) {
                 curves.erase(curves.begin() + static_cast<std::ptrdiff_t>(k));
+            } else if (!curves[k].circle && g.box.valid) {
+                // A line cut from g lies within g's box. Bounding it keeps a
+                // face cut by many small faces (the teeth of a gear) from
+                // being crossed by as many lines from side to side, whose
+                // crossings grow with the square of their number.
+                Curve3& c = curves[k];
+                const double length = c.dir.length();
+                if (length > 0.0) {
+                    c.dir = c.dir * (1.0 / length);
+                    double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+                    for (int corner = 0; corner < 8; ++corner) {
+                        const Vec3 q{(corner & 1) ? g.box.max.x : g.box.min.x, (corner & 2) ? g.box.max.y : g.box.min.y,
+                                     (corner & 4) ? g.box.max.z : g.box.min.z};
+                        const double t = dot(q - c.origin, c.dir);
+                        lo = std::min(lo, t);
+                        hi = std::max(hi, t);
+                    }
+                    const double margin = 100.0 * ctx.tol;
+                    c.from = lo - margin;
+                    c.to = hi + margin;
+                }
             }
         }
         if (!found) {
@@ -945,16 +970,33 @@ std::vector<Curve3> cutCurves(const FaceInfo& info, const Context& ctx) {
                  "' meet in a curve that is neither a straight line nor a circle");
         }
     }
-    // The same curve usually turns up several times.
+    // The same curve usually turns up several times; a line keeps the
+    // stretch that covers all of its copies.
     std::vector<Curve3> unique;
     for (const Curve3& c : curves) {
         bool seen = false;
-        for (const Curve3& u : unique) {
+        for (Curve3& u : unique) {
             if (u.circle != c.circle || !parallel(u.dir, c.dir)) continue;
             seen = c.circle ? (u.origin - c.origin).length() <= ctx.tol &&
                                   std::abs(u.radius - c.radius) <= ctx.tol
                             : distanceToLine(c.origin, u.origin, u.dir) <= ctx.tol;
-            if (seen) break;
+            if (seen) {
+                if (!c.circle) {
+                    if (std::isinf(c.from) || std::isinf(u.from)) {
+                        u.from = -std::numeric_limits<double>::infinity();
+                        u.to = std::numeric_limits<double>::infinity();
+                    } else {
+                        // c's stretch, measured along u.
+                        const Vec3 ud = u.dir * (1.0 / u.dir.length());
+                        const double shift = dot(c.origin - u.origin, ud);
+                        const double sign = dot(c.dir, ud) >= 0.0 ? 1.0 : -1.0;
+                        const double a = shift + sign * c.from, b = shift + sign * c.to;
+                        u.from = std::min(u.from, std::min(a, b));
+                        u.to = std::max(u.to, std::max(a, b));
+                    }
+                }
+                break;
+            }
         }
         if (!seen) unique.push_back(c);
     }
@@ -1088,6 +1130,14 @@ private:
                     sideMax = std::max(sideMax, side);
                 }
                 if (sideMin > 0.0 || sideMax < 0.0) continue;  // passes the face by
+                if (!std::isinf(curve.from)) {
+                    // Only the stretch where the faces it was cut from are
+                    // (dir is of unit length and lies in this plane, so d is
+                    // dir and t is measured as from and to are).
+                    tMin = std::max(tMin, curve.from);
+                    tMax = std::min(tMax, curve.to);
+                    if (tMax <= tMin) continue;
+                }
                 p.a = at + d * tMin;
                 p.b = at + d * tMax;
             }
@@ -1099,7 +1149,13 @@ private:
     // each resulting stretch.
     void arrange() {
         const double tol = ctx_.tol;
+        // The ends of a cut line are not points of the arrangement: they lie
+        // where nothing meets the line (beyond the face, or just past the
+        // face the line was cut from), and taken as points they could split
+        // an edge they happen to lie on into slivers. Where a cut line
+        // matters it crosses the boundary or other cuts.
         for (const Piece& p : pieces_) {
+            if (!p.own && !p.arc) continue;
             pointIndex(p.a);
             pointIndex(p.b);
         }

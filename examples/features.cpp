@@ -30,68 +30,6 @@ using namespace showcase;
 
 namespace {
 
-constexpr Vec3 kUp{0.0, 0.0, 1.0};
-
-double radians(double degrees) { return degrees * kPi / 180.0; }
-
-// One step of a part: done, or reported and left out (the part stays as it
-// was before it).
-brep::Body step(const char* part, const char* what, const brep::Body& before,
-                const std::function<brep::Body(const brep::Body&)>& make) {
-    try {
-        brep::Body after = make(before);
-        const brep::Report report = after.validate();
-        if (!report.ok()) {
-            std::printf("  %-18s %-34s INVALID (%s), left out\n", part, what, report.problems.front().c_str());
-            return before;
-        }
-        std::printf("  %-18s %-34s %3zu faces, volume %10.1f mm3\n", part, what, after.faces.size(),
-                    after.massProperties().volume);
-        return after;
-    } catch (const std::exception& e) {
-        std::printf("  %-18s %-34s failed (%s), left out\n", part, what, e.what());
-        return before;
-    }
-}
-
-// Edges picked out by their kind and where they are.
-std::vector<int> circlesAt(const brep::Body& body, double radius, double z) {
-    std::vector<int> found;
-    for (const int e : brep::sharpEdges(body)) {
-        const brep::Edge& edge = body.edges[static_cast<std::size_t>(e)];
-        if (edge.type == brep::CurveType::Circle && std::abs(edge.radius - radius) < 1e-6 &&
-            std::abs(edge.frame.origin.z - z) < 1e-6) {
-            found.push_back(e);
-        }
-    }
-    return found;
-}
-std::vector<int> uprightLines(const brep::Body& body) {
-    std::vector<int> found;
-    for (const int e : brep::sharpEdges(body)) {
-        const brep::Edge& edge = body.edges[static_cast<std::size_t>(e)];
-        if (edge.type != brep::CurveType::Line) continue;
-        const Vec3 d = body.vertices[static_cast<std::size_t>(edge.end)] - body.vertices[static_cast<std::size_t>(edge.start)];
-        if (std::abs(d.z) > 0.999 * d.length()) found.push_back(e);
-    }
-    return found;
-}
-std::vector<int> linesAt(const brep::Body& body, double z) {
-    std::vector<int> found;
-    for (const int e : brep::sharpEdges(body)) {
-        const brep::Edge& edge = body.edges[static_cast<std::size_t>(e)];
-        if (edge.type != brep::CurveType::Line) continue;
-        const Vec3 a = body.vertices[static_cast<std::size_t>(edge.start)];
-        const Vec3 b = body.vertices[static_cast<std::size_t>(edge.end)];
-        if (std::abs(a.z - z) < 1e-6 && std::abs(b.z - z) < 1e-6) found.push_back(e);
-    }
-    return found;
-}
-std::vector<int> join(std::vector<int> a, const std::vector<int>& b) {
-    a.insert(a.end(), b.begin(), b.end());
-    return a;
-}
-
 struct Showpiece {
     std::string name, title;
     brep::Body body;

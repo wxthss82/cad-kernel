@@ -478,6 +478,25 @@ cmake --build build --target cad_features
 
 布尔运算目前只接受交线是直线或圆的情形,所以斜面和圆柱、倒角锥面和开槽平面这样会交出椭圆或双曲线的组合要在设计上避开(散热器只拔长边侧壁,开槽螺母的冠顶不倒角,等等);程序遇到做不了的一步会打印原因并跳过。
 
+## 示例:两级行星减速伺服电机总成
+
+`examples/gearmotor.cpp`(目标 `cad_gearmotor`)是一台原创的减速伺服电机,270 个零件,每个都是精确 B-Rep 实体:
+
+- 电机:方形机壳(圆角、20 条散热槽、拉杆槽)、两端端盖、24 槽定子和两端绕组、嵌 8 块磁钢的转子、电机轴、两个深沟球轴承(内外圈带滚道,滚珠)、60 缝编码盘和编码器罩(抽壳)、4 根拉杆和螺母、带盖和 4 个螺钉的接线盒(抽壳)、电缆密封头和扫掠成的电缆、铆在侧面的铭牌;
+- 齿轮箱:第一级 18 齿太阳轮、3 个 21 齿行星轮、60 齿内齿圈(模数 2),第二级 12 齿太阳轮、4 个 18 齿行星轮、48 齿内齿圈(模数 2.5),齿形都按渐开线算出并按装配条件转到正确相位,齿边全部倒角;两个行星架(第二级和输出轴一体)、行星销、带加强筋的两段壳体、输出端盖、两个输出轴承和隔套、油封、键;
+- 32 组法兰螺栓(内六角螺钉、垫圈、螺母)、两个底座和地脚螺钉、吊环。
+
+总传动比 (1 + 60/18) × (1 + 48/12) = 21.7。共 25,090 个面;FreeCAD 读入输出的 STEP 得到 270 个实体,全部合法,面数和体积(6,767,647 mm³)和本内核算的一致。
+
+```
+cmake --build build --target cad_gearmotor
+./build/cad_gearmotor 输出目录      # 建模约 2 分钟,连同图和两段视频约 4 分钟
+```
+
+输出 `gearmotor.step`、`gearmotor.stl`,外观图(前后两面)、剖视图(把朝向观者的上方四分之一从壳体类零件上真正布尔切掉,齿轮、轴、滚珠保持完整)、爆炸图、齿轮系和电机内部特写,零件依次飞入就位的组装动画 `gearmotor_assembly.mp4`,和绕剖开的总成一圈的 `gearmotor_cutaway_showcase.mp4`。
+
+做这个例子时改进了布尔运算的速度:平面被切分时,另一个实体上的每个平面与它的交线以前都延长成贯穿整个面的直线,一个面碰上几百个齿面时交点数按平方增长(内齿圈倒角一步算了半个多小时);现在每条交线只取它所在那个面的包围盒内的一段,线段悬空的端点不再当作切分点。`cad_features` 里 16 个零件每一步的体积和改动前逐位相同,整台减速电机建模从半小时以上(卡在一个内齿圈上)降到约两分钟。
+
 ## 自由曲面实体(NURBS 面的 B-Rep)
 
 `brep::Body` 的面可以落在 NURBS 曲面上,边可以落在 NURBS 曲线上(`SurfaceType::Spline`、`CurveType::Spline`)。这样的实体和解析曲面的实体一样可以检查拓扑、算质量属性、离散成水密网格、做刚体变换、读写 STEP(`ADVANCED_FACE` 落在 `B_SPLINE_SURFACE_WITH_KNOTS` 上,是真正的 `MANIFOLD_SOLID_BREP`,不再只是裸曲面)。
@@ -580,7 +599,7 @@ src/           polygon solid csg primitives sweep pattern   多边形内核
 tools/         cad_cli.cpp:命令行工具 cad;cad_gui.cpp:图形界面(SDL2 + OpenGL + Dear ImGui);
                cad_web.cpp + web/index.html:网页版图形界面;gui_core.hpp:两个界面共用的文档和操作表;
                verify_freecad.py:用 FreeCAD 核对 NURBS 的 STEP 文件
-examples/      demo.cpp(多边形内核和 B-Rep 的示例零件)、benz.cpp(用 NURBS 面组搭的奔驰轿车)、freighter.cpp(原创科幻货运飞船)、rocket.cpp(原创运载火箭)、fighter.cpp(原创战斗机)、nist_gearbox.cpp(复原 NIST 测试零件 CTC-02)、step_import.cpp(读入任意 STEP 装配体并展示)、features.cpp(倒角、圆角、拔模、抽壳的零件陈列)、showcase.hpp(几个示例共用的渲染、切割和动画)、models/*.cad(模型文件)
+examples/      demo.cpp(多边形内核和 B-Rep 的示例零件)、benz.cpp(用 NURBS 面组搭的奔驰轿车)、freighter.cpp(原创科幻货运飞船)、rocket.cpp(原创运载火箭)、fighter.cpp(原创战斗机)、nist_gearbox.cpp(复原 NIST 测试零件 CTC-02)、step_import.cpp(读入任意 STEP 装配体并展示)、features.cpp(倒角、圆角、拔模、抽壳的零件陈列)、gearmotor.cpp(两级行星减速伺服电机总成)、showcase.hpp(几个示例共用的渲染、切割和动画)、models/*.cad(模型文件)
 tests/         自带的轻量测试框架,133 个测试
 third_party/   imgui/:Dear ImGui 1.93.1 的源码,只有图形界面用
 ```

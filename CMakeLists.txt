@@ -99,6 +99,8 @@ if(CAD_BUILD_EXAMPLES)
   target_link_libraries(cad_step_import PRIVATE cad::cad)
   add_executable(cad_features examples/features.cpp)
   target_link_libraries(cad_features PRIVATE cad::cad)
+  add_executable(cad_gearmotor examples/gearmotor.cpp)
+  target_link_libraries(cad_gearmotor PRIVATE cad::cad)
 endif()
 
 if(CAD_BUILD_TESTS)

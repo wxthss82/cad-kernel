@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <future>
 #include <map>
 #include <stdexcept>
@@ -16,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "cad/brep.hpp"
 #include "cad/io.hpp"
 #include "cad/nurbs.hpp"
 #include "cad/render.hpp"
@@ -160,6 +162,68 @@ inline nurbs::Shell carve(nurbs::Shell& body, const nurbs::Shell& cutter, const 
     body = std::move(rest);
     say(name, piece);
     return piece;
+}
+
+// ---- exact B-Rep parts, step by step
+
+inline constexpr Vec3 kUp{0.0, 0.0, 1.0};
+
+// One step of a part: done, or reported and left out (the part stays as it
+// was before it).
+inline brep::Body step(const char* part, const char* what, const brep::Body& before,
+                const std::function<brep::Body(const brep::Body&)>& make) {
+    try {
+        brep::Body after = make(before);
+        const brep::Report report = after.validate();
+        if (!report.ok()) {
+            std::printf("  %-18s %-34s INVALID (%s), left out\n", part, what, report.problems.front().c_str());
+            return before;
+        }
+        std::printf("  %-18s %-34s %3zu faces, volume %10.1f mm3\n", part, what, after.faces.size(),
+                    after.massProperties().volume);
+        return after;
+    } catch (const std::exception& e) {
+        std::printf("  %-18s %-34s failed (%s), left out\n", part, what, e.what());
+        return before;
+    }
+}
+
+// Edges picked out by their kind and where they are.
+inline std::vector<int> circlesAt(const brep::Body& body, double radius, double z) {
+    std::vector<int> found;
+    for (const int e : brep::sharpEdges(body)) {
+        const brep::Edge& edge = body.edges[static_cast<std::size_t>(e)];
+        if (edge.type == brep::CurveType::Circle && std::abs(edge.radius - radius) < 1e-6 &&
+            std::abs(edge.frame.origin.z - z) < 1e-6) {
+            found.push_back(e);
+        }
+    }
+    return found;
+}
+inline std::vector<int> uprightLines(const brep::Body& body) {
+    std::vector<int> found;
+    for (const int e : brep::sharpEdges(body)) {
+        const brep::Edge& edge = body.edges[static_cast<std::size_t>(e)];
+        if (edge.type != brep::CurveType::Line) continue;
+        const Vec3 d = body.vertices[static_cast<std::size_t>(edge.end)] - body.vertices[static_cast<std::size_t>(edge.start)];
+        if (std::abs(d.z) > 0.999 * d.length()) found.push_back(e);
+    }
+    return found;
+}
+inline std::vector<int> linesAt(const brep::Body& body, double z) {
+    std::vector<int> found;
+    for (const int e : brep::sharpEdges(body)) {
+        const brep::Edge& edge = body.edges[static_cast<std::size_t>(e)];
+        if (edge.type != brep::CurveType::Line) continue;
+        const Vec3 a = body.vertices[static_cast<std::size_t>(edge.start)];
+        const Vec3 b = body.vertices[static_cast<std::size_t>(edge.end)];
+        if (std::abs(a.z - z) < 1e-6 && std::abs(b.z - z) < 1e-6) found.push_back(e);
+    }
+    return found;
+}
+inline std::vector<int> join(std::vector<int> a, const std::vector<int>& b) {
+    a.insert(a.end(), b.begin(), b.end());
+    return a;
 }
 
 // ---- pictures
@@ -606,6 +670,69 @@ inline void makeShowcase(const std::string& directory, const std::string& name, 
     }
     if (pclose(pipe) != 0) throw std::runtime_error("ffmpeg failed");
     std::printf("[%6.1f s] wrote %s (%d frames)\n", seconds(), path.c_str(), n);
+}
+
+// The assembly put together: the parts, in `order`, one after another,
+// each coming from its place moved by `from[i]` and slowing down as it
+// arrives, while the camera goes slowly round (from azimuth `turnFrom` to
+// `turnTo`); then once more all the way round the whole. Writes
+// <directory>/<name>_assembly.mp4.
+inline void makeAssemblyFilm(const std::string& directory, const std::string& name, const std::vector<Painted>& parts,
+                             const std::vector<std::size_t>& order, const std::vector<Vec3>& from, const Vec3& middle,
+                             double across, double secondsLong, double turnFrom = 30.0, double turnTo = 80.0,
+                             double elevationDegrees = 24.0, const Shadow* shadow = nullptr) {
+    const int width = film.width, height = film.height, fps = 30;
+    const int building = static_cast<int>(std::lround(secondsLong * fps));
+    const int round = 10 * fps;
+    const double fall = 0.8 * fps;  // frames a part takes to arrive
+    const double start = (building - fall) / static_cast<double>(std::max<std::size_t>(order.size(), 1));  // frames between parts
+    const std::string path = directory + "/" + name + "_assembly.mp4";
+    const std::string command = "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb24 -s " + std::to_string(width) + "x" +
+                                std::to_string(height) + " -r " + std::to_string(fps) +
+                                " -i - -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -movflags +faststart '" + path + "'";
+    std::FILE* pipe = popen(command.c_str(), "w");
+    if (!pipe) throw std::runtime_error("cannot start ffmpeg");
+    const auto render = [&](int frame) {
+        std::vector<const Painted*> shown;
+        std::vector<Painted> moving;  // the parts on their way, moved
+        moving.reserve(order.size());
+        double azimuth = turnFrom + (turnTo - turnFrom) * frame / building, elevation = elevationDegrees;
+        if (frame >= building) {
+            const double share = static_cast<double>(frame - building) / round;
+            azimuth = turnTo + 360.0 * share * share * (3.0 - 2.0 * share);
+            elevation = elevationDegrees - 6.0 * std::sin(kPi * share);
+        }
+        for (std::size_t k = 0; k < order.size(); ++k) {
+            const double t = (frame - k * start) / fall;  // 0 when it sets off, 1 when it is in place
+            if (t <= 0.0) break;
+            const Painted& part = parts[order[k]];
+            if (t >= 1.0) {
+                shown.push_back(&part);
+                continue;
+            }
+            const double left = 1.0 - t;
+            const Vec3 away = from[order[k]] * (left * left);  // slower and slower
+            moving.push_back(part);
+            for (Vec3& p : moving.back().mesh.vertices) p = p + away;
+            shown.push_back(&moving.back());
+        }
+        return pictureOf(shown, azimuth, elevation, width, height, &middle, across, shadow);
+    };
+    const int total = building + round;
+    const int threads = static_cast<int>(std::clamp<unsigned>(std::thread::hardware_concurrency(), 1, 8));
+    for (int first = 0; first < total; first += threads) {
+        std::vector<std::future<Image>> batch;
+        for (int k = first; k < std::min(total, first + threads); ++k) batch.push_back(std::async(std::launch::async, render, k));
+        for (std::future<Image>& image : batch) {
+            const Image done = image.get();
+            if (std::fwrite(done.rgb.data(), 1, done.rgb.size(), pipe) != done.rgb.size()) {
+                pclose(pipe);
+                throw std::runtime_error("ffmpeg stopped taking frames");
+            }
+        }
+    }
+    if (pclose(pipe) != 0) throw std::runtime_error("ffmpeg failed");
+    std::printf("[%6.1f s] wrote %s (%d frames)\n", seconds(), path.c_str(), total);
 }
 
 }  // namespace showcase
