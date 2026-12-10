@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -1172,7 +1173,7 @@ TrimmedSurface trimmed(const Surface& surface) {
     return whole;
 }
 
-Shell sew(std::vector<TrimmedSurface> faces, double tolerance) {
+Shell sew(std::vector<TrimmedSurface> faces, double tolerance, bool refine) {
     if (faces.empty()) bad("nurbs::sew: nothing to sew");
     if (tolerance < 0.0) bad("nurbs::sew: the tolerance cannot be negative");
     for (const TrimmedSurface& face : faces) checkPiece(face, "nurbs::sew");
@@ -1199,6 +1200,7 @@ Shell sew(std::vector<TrimmedSurface> faces, double tolerance) {
         std::size_t face, loop, at;
     };
     for (TrimmedSurface& face : faces) {
+        if (!refine) break;
         for (std::size_t loop = 0; loop <= face.holes.size(); ++loop) {
             densify(face.surface, loopOf(face, loop), 0.5 * shell.tolerance);
         }
@@ -1213,6 +1215,18 @@ Shell sew(std::vector<TrimmedSurface> faces, double tolerance) {
         }
     }
     const double reach = shell.tolerance;
+    // The corners in cells of a grid, to find those near a stretch without
+    // going through all of them: the cells along the stretch and round it.
+    const double cell = std::max(4.0 * reach, (high - low).length() / std::max(1.0, std::cbrt(static_cast<double>(corners.size()))));
+    const auto key = [&](const Vec3& p) {
+        return std::array<long long, 3>{static_cast<long long>(std::floor((p.x - low.x) / cell)),
+                                        static_cast<long long>(std::floor((p.y - low.y) / cell)),
+                                        static_cast<long long>(std::floor((p.z - low.z) / cell))};
+    };
+    std::map<std::array<long long, 3>, std::vector<std::size_t>> grid;
+    for (std::size_t k = 0; k < corners.size(); ++k) grid[key(corners[k].p)].push_back(k);
+    std::vector<std::size_t> near;
+    std::set<std::array<long long, 3>> visited;
     for (std::size_t f = 0; f < faces.size(); ++f) {
         for (std::size_t loop = 0; loop <= faces[f].holes.size(); ++loop) {
             UvPath& path = loopOf(faces[f], loop);
@@ -1224,8 +1238,25 @@ Shell sew(std::vector<TrimmedSurface> faces, double tolerance) {
                 const Vec3 d = Q - P;
                 const double length2 = dot(d, d);
                 if (length2 <= reach * reach) continue;
+                near.clear();
+                visited.clear();
+                const int steps = static_cast<int>(std::ceil(std::sqrt(length2) / cell)) + 1;
+                for (int s = 0; s <= steps; ++s) {
+                    const std::array<long long, 3> at = key(P + d * (static_cast<double>(s) / steps));
+                    for (long long dx = -1; dx <= 1; ++dx) {
+                        for (long long dy = -1; dy <= 1; ++dy) {
+                            for (long long dz = -1; dz <= 1; ++dz) {
+                                const std::array<long long, 3> k{at[0] + dx, at[1] + dy, at[2] + dz};
+                                if (!visited.insert(k).second) continue;
+                                const auto found = grid.find(k);
+                                if (found != grid.end()) near.insert(near.end(), found->second.begin(), found->second.end());
+                            }
+                        }
+                    }
+                }
                 std::vector<double> shares;
-                for (const Corner& c : corners) {
+                for (const std::size_t k : near) {
+                    const Corner& c = corners[k];
                     if (c.p.x < std::min(P.x, Q.x) - reach || c.p.x > std::max(P.x, Q.x) + reach ||
                         c.p.y < std::min(P.y, Q.y) - reach || c.p.y > std::max(P.y, Q.y) + reach ||
                         c.p.z < std::min(P.z, Q.z) - reach || c.p.z > std::max(P.z, Q.z) + reach) {

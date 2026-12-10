@@ -30,6 +30,7 @@ add_library(cad
   src/brep_boolean.cpp src/brep_blend.cpp src/brep_reshape.cpp src/brep_sweep.cpp src/brep_spline.cpp src/nurbs.cpp src/nurbs_trim.cpp src/nurbs_network.cpp src/nurbs_offset.cpp src/nurbs_blend.cpp
     src/nurbs_assembly.cpp
   src/step.cpp
+  src/step_assembly.cpp
 )
 add_library(cad::cad ALIAS cad)
 find_package(Threads REQUIRED)
@@ -94,6 +95,8 @@ if(CAD_BUILD_EXAMPLES)
   target_link_libraries(cad_fighter PRIVATE cad::cad)
   add_executable(cad_nist_gearbox examples/nist_gearbox.cpp)
   target_link_libraries(cad_nist_gearbox PRIVATE cad::cad)
+  add_executable(cad_step_import examples/step_import.cpp)
+  target_link_libraries(cad_step_import PRIVATE cad::cad)
 endif()
 
 if(CAD_BUILD_TESTS)

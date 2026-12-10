@@ -517,7 +517,11 @@ Shell symmetric(const Shell& half, const Vec3& normal, double w = 0.0);
 // that they agree about which side is out; out is the side that makes the
 // volume positive when the shell is closed. Faces that do not touch any
 // other are kept as they are; `openEdges` tells whether anything is left open.
-Shell sew(std::vector<TrimmedSurface> faces, double tolerance = 0.0);
+// With `refine` false the loops are taken to follow their edges already (as
+// those read from a file, whose faces carry the same points along the edges
+// they share): no points are added along them but the neighbours' that lie
+// on them.
+Shell sew(std::vector<TrimmedSurface> faces, double tolerance = 0.0, bool refine = true);
 
 // The flat face inside a closed outline of points in one plane (the last
 // point need not repeat the first): a plate with the outline as its loop.
@@ -701,5 +705,28 @@ std::string stepText(const Assembly& assembly);
 void writeStep(const Assembly& assembly, const std::string& path);
 Geometry parseStep(const std::string& text);
 Geometry readStep(const std::string& path);
+
+// A whole assembly from a STEP file (AP203, AP214 or AP242, as CAD systems
+// write them): the tree of products flattened into parts and instances (a
+// part for every solid, an instance wherever the tree puts it, placed by
+// the placements on the way down), the colours given to solids or faces,
+// lengths in millimetres whatever unit the file uses. Every face becomes the
+// exact NURBS patch of its surface (plane, cylinder, cone, sphere, torus,
+// B-spline) trimmed by its loops, which follow the edges (lines, circles,
+// ellipses, B-spline curves) to within `sag` (millimetres); the faces of a
+// solid are sewn into a shell. What cannot be read is left out and said in
+// `notes`: other kinds of surface and curve, faceted solids, faces that go
+// round a torus the short way or round a closed spline surface.
+struct StepImport {
+    Assembly assembly;
+    int solids = 0;         // read
+    int solidsLeftOut = 0;  // none of whose faces could be read
+    int openSolids = 0;     // whose faces did not sew into a closed shell
+    int faces = 0;          // in the solids read
+    int facesLeftOut = 0;
+    std::vector<std::string> notes;  // what was left out, and why (the first 200)
+};
+StepImport importStep(const std::string& path, double sag = 0.01);
+StepImport importStepText(const std::string& text, double sag = 0.01);
 
 }  // namespace cad::nurbs

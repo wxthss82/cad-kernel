@@ -3113,6 +3113,49 @@ TEST(nurbs_assemblies) {
     }
 }
 
+TEST(nurbs_step_import) {
+    // Solids on planes, cylinders, cones, spheres and tori, as the B-Rep
+    // writer puts them, read back as shells of trimmed NURBS faces.
+    {
+        const std::vector<brep::Body> bodies{brep::makeBox({4, 3, 2}), brep::makeCylinder(1.0, 3.0), brep::makeCone(2.0, 1.0, 3.0),
+                                             brep::makeSphere(1.5), brep::makeTorus(3.0, 1.0)};
+        const double volumes[] = {24.0, 3.0 * kPi, 7.0 * kPi, 4.5 * kPi, 6.0 * kPi * kPi};
+        const nurbs::StepImport in = nurbs::importStepText(brep::stepText(bodies), 1e-4);
+        CHECK(in.solids == 5 && in.solidsLeftOut == 0 && in.openSolids == 0 && in.facesLeftOut == 0);
+        CHECK(in.assembly.parts.size() == 5 && in.assembly.instances.size() == 5);
+        if (in.assembly.parts.size() == 5) {
+            for (std::size_t i = 0; i < 5; ++i) {
+                const nurbs::Shell& shell = in.assembly.parts[i].shell;
+                CHECK(shell.closed());
+                if (shell.closed()) CHECK_NEAR(shell.volume(), volumes[i], 1e-3 * volumes[i]);
+            }
+        }
+    }
+    // An assembly as the assembly writer puts it: the parts once, placed
+    // three times, read back with the same placements.
+    {
+        nurbs::Assembly out;
+        out.name = "jig";
+        const int block = out.add("block", boxShell({0, 0, 0}, {4, 3, 2}), {0.8, 0.2, 0.2});
+        const int ball = out.add("ball", ballShell({0, 0, 0}, 1.0));
+        out.place(block);
+        out.place(block, Mat4::translation({10, 0, 0}) * Mat4::rotation(kZ, 0.7));
+        out.place(ball, Mat4::translation({2, 1.5, 4}));
+        const nurbs::StepImport in = nurbs::importStepText(nurbs::stepText(out), 1e-4);
+        CHECK(in.assembly.parts.size() == 2 && in.assembly.instances.size() == 3);
+        CHECK(in.openSolids == 0 && in.facesLeftOut == 0);
+        if (in.assembly.parts.size() == 2 && in.assembly.instances.size() == 3) {
+            CHECK(in.assembly.parts[0].name == "block" && in.assembly.parts[1].name == "ball");
+            CHECK_NEAR(in.assembly.parts[0].colour.x, 0.8, 1e-9);
+            for (int i = 0; i < 3; ++i) {
+                const Vec3 a = out.placed(i).centroid(), b = in.assembly.placed(i).centroid();
+                CHECK_NEAR((a - b).length(), 0.0, 1e-3);
+                CHECK_NEAR(in.assembly.placed(i).volume(), out.placed(i).volume(), 1e-3 * out.placed(i).volume());
+            }
+        }
+    }
+}
+
 TEST(nurbs_step_round_trip) {
     nurbs::Geometry out;
     out.curves = {wavy(), nurbs::circle({1, 2, 3}, kZ, 2.0), nurbs::line({0, 0, 0}, {1, 1, 1}),
