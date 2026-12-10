@@ -2602,10 +2602,60 @@ double IntersectionCurve::length() const { return polylineLength(points, closed)
 
 Curve IntersectionCurve::curve(int degree) const { return curveThrough(points, closed, degree); }
 
+namespace {
+
+// How finely the search grid over a surface divides it, in space: the
+// length of the control polygon along each direction, through the middle
+// of the net, shared out over the search lines that way; the finer of the
+// two. A loop is found when it is wider than that one way (round a
+// cylinder, its lines along the axis catch any loop that goes round it).
+double searchCell(const Surface& s, int cellsPerSpan) {
+    const auto polygon = [&](bool alongU) {
+        const int n = alongU ? s.countU : s.countV;
+        const int m = alongU ? s.countV / 2 : s.countU / 2;
+        double length = 0.0;
+        for (int k = 1; k < n; ++k) {
+            const Vec3& p = alongU ? s.point(k - 1, m) : s.point(m, k - 1);
+            const Vec3& q = alongU ? s.point(k, m) : s.point(m, k);
+            length += (q - p).length();
+        }
+        return length;
+    };
+    const double u = polygon(true) / static_cast<double>(searchLines(s.knotsU, cellsPerSpan).size() - 1);
+    const double v = polygon(false) / static_cast<double>(searchLines(s.knotsV, cellsPerSpan).size() - 1);
+    return std::min(u, v);
+}
+
+}  // namespace
+
+std::vector<IntersectionCurve> intersectOnGrid(const Surface& a, const Surface& b, const SectionOptions& options);
+
 std::vector<IntersectionCurve> intersect(const Surface& a, const Surface& b,
                                          const SectionOptions& options) {
     a.validate();
     b.validate();
+    if (options.cellsPerSpan < 1 || options.cellsPerSpan > 1024) {
+        bad("nurbs::intersect: cellsPerSpan must be between 1 and 1024");
+    }
+    if (options.tolerance < 0.0) bad("nurbs::intersect: the tolerance cannot be negative");
+    // The search runs along a grid over one of the two surfaces, and a loop
+    // smaller than its cells can be missed or come out garbled (a small hole
+    // in a wide plate): the grid goes over the surface with the finer cells.
+    if (searchCell(b, options.cellsPerSpan) < 0.7 * searchCell(a, options.cellsPerSpan)) {
+        std::vector<IntersectionCurve> curves = intersectOnGrid(b, a, options);
+        for (IntersectionCurve& curve : curves) {
+            std::swap(curve.uvA, curve.uvB);
+            // The other way round runs along (normal of b) x (normal of a).
+            std::reverse(curve.points.begin(), curve.points.end());
+            std::reverse(curve.uvA.begin(), curve.uvA.end());
+            std::reverse(curve.uvB.begin(), curve.uvB.end());
+        }
+        return curves;
+    }
+    return intersectOnGrid(a, b, options);
+}
+
+std::vector<IntersectionCurve> intersectOnGrid(const Surface& a, const Surface& b, const SectionOptions& options) {
     if (options.cellsPerSpan < 1 || options.cellsPerSpan > 1024) {
         bad("nurbs::intersect: cellsPerSpan must be between 1 and 1024");
     }

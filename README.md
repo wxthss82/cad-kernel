@@ -403,6 +403,17 @@ CAD_STEP=$PWD/out/freeform.step CAD_SAMPLES=/tmp/samples.json \
     /Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd tools/verify_freecad.py
 ```
 
+## 示例:一架原创战斗机
+
+`examples/fighter.cpp`(目标 `cad_fighter`)是一架为这个示例设计的单座双发战斗机,不照任何真实机型:前机身带硬折边的机身(23 个超椭圆断面)、气泡座舱盖(气泡实体减去机身)、两侧进气道(从机身上切下)、双三角翼(沿翼展 10 个 NACA 四位数翼型放样,后缘留 0.8% 弦长的钝边,襟翼和副翼从机翼上切下)、向外倾斜 20 度的双垂尾、全动平尾、两个挖空的旋转体尾喷管、四枚挂在挂架上的导弹(弹体旋转体并上十字形弹翼)、起落架。长约 18.3 米,翼展 10.4 米,23 种零件、30 个实例。
+
+```
+./build/cad_fighter 输出目录           # 约一分钟;写出 fighter.step、fighter.stl、三张 PNG 和 fighter_showcase.mp4
+./build/cad_fighter 输出目录 --film    # 另外输出建模全过程的动画 fighter_film.mp4 和字幕时间表
+```
+
+`fighter_showcase.mp4` 是成品的展示视频:镜头绕飞机转一整圈,忽高忽低、略微推近,地面上有飞机的影子(`showcase.hpp` 里的 `castShadow`:按固定的太阳方向把网格投到地面上、模糊边缘,再在每个像素视线与地面的交点上取暗度)。
+
 ## 示例:一辆奔驰轿车
 
 `examples/benz.cpp`(目标 `cad_benz`)用上面的 NURBS 功能从头搭出一辆奔驰三厢轿车,尺寸取自公开数据:长 4882、宽 1820(不含后视镜)、高 1461、轴距 2954 毫米。
@@ -420,6 +431,25 @@ python3 tools/film_compose.py 输出目录/benz_film.mp4 输出目录/benz_film_
 
 需要说明的是:这是按公开的外形尺寸和照片比例做的造型,不是原厂数据,曲面也没有达到 A 级曲面的质量——车身蒙皮沿肩线分成上下两张曲面(`interpolateCreased`),在线上精确相接、有折角:从前轮拱到尾灯,线以下的侧面紧贴着线向里收进最多 14 毫米、再往下逐渐回到原来的面,车头一段这条线只是两张面的分界、随发动机盖落下;发动机盖上的两条筋也是这样做的:蒙皮在顶上再沿一条线分开(从格栅两侧往后、到风挡根部张开),线外侧的盖面紧贴着线落下最多 7 毫米,中间就鼓成一块;过了发动机盖,这条线只是两张面的分界;车门下部还有一条从前轮拱后面向后轮拱抬起的门槛线,线以下向里收进最多 10 毫米。蒙皮因此一共是四张面(门槛线、肩线、筋线三条折线),车身宽 1819.8,车门、发动机盖、行李箱盖、保险杠是从车身上切下来的实心块(没有窗框、把手和内板;车门有一部分伸进座舱),车灯、格栅、格栅中间的圆徽和徽上的三叉星(尖端削平成 5 毫米宽)、四个车门把手(只是与车门齐平的一条,没有凹坑)是按从正前、正后或侧面看到的轮廓向车身里推出来的块(前灯细长、内侧收窄,格栅下宽上窄,尾灯是尖端朝内的扁三角),只取了大致样子,没有灯内的结构和格栅的纹理;车头车尾的轮廓线(车头较高较直、车顶在前排上方最高然后一路落到短而高的行李箱盖)同样只是照着样子画的;车头和车尾不是平面:最后几厘米里断面排得很密,顶往下、底往上、两侧往里一起收,从上面、侧面看都是圆过去的,只在最前、最后留下一小块平面;座舱只是一个空腔,没有内饰,也没有底盘和发动机舱;玻璃和座舱壁的厚度是按断面内收得到的,只是近似均匀。刀具的位置有几处是为了避开“面贴着面”而特意错开的(见已知限制)。
 
+
+## 示例:复原 NIST 的公开测试零件 CTC-02
+
+`examples/nist_gearbox.cpp`(目标 `cad_nist_gearbox`)用这个内核复原了美国国家标准与技术研究院(NIST)公开的 CAD 测试模型 “PMI Complex Test Case 2”(CTC-02):一个带拔模斜度的铸造齿轮箱壳体,680 × 860 × 400 毫米,原件有 664 个面。NIST 声明这些测试模型可以不受限制地使用,下载地址是 <https://www.nist.gov/el/systems-integration-division-73400/mbe-pmi-validation-and-conformance-testing/download-free-cad>,几何在压缩包的 `AP203 geometry only/nist_ctc_02_asme1_rc.stp` 里。
+
+```
+cmake --build build --target cad_nist_gearbox
+./build/cad_nist_gearbox 输出目录                              # 约十五分钟;写出 nist_gearbox.step、.stl、三张 PNG 和 nist_gearbox_showcase.mp4
+./build/cad_nist_gearbox 输出目录 --reference ctc_02.stl       # 另外和原件比较(原件先用 FreeCAD 导出成 STL)
+./build/cad_nist_gearbox 输出目录 --film                       # 另外输出建模过程的动画和字幕时间表
+```
+
+图纸上标注的尺寸很少、注明其余以模型为准,所以每个尺寸都是从 NIST 的 STEP 文件里量出来的(逐个读面的类型和参数,再沿几个方向剖切)。程序本身不读那个文件来造型,而是用这些数字一步步建出来:俯视轮廓(八段直线、R25 圆角)四壁 2° 拔模拉伸成外壳;两端 3° 锥台的轴承座凸台(R10 圆角);两侧 3° 拔模的椭圆凸台;四个带缺口、底面 5° 斜面的安装耳(底面锪平 R30、通孔 R11);底部凸台和中间的窗口;削平顶面;轮廓内缩 40 挖出内腔;两端和两侧的阶梯孔;底板上的圆角长槽加 R60 圆孔;窗口外圈宽 8、深 8 的密封槽;最后是 74 个带 118° 钻尖的盲孔(顶面 30 个、定位销 2 个、底部 22 个、两侧凸台各 10 个)。结果是一个 239 个面的封闭实体,FreeCAD 读入为合法实体。
+
+和原件比较(`--reference`,两边都是网格,逐点量到对方表面的距离):复原件体积 47,400,501 mm³,比原件的精确体积 47,847,994 mm³ 小 0.94%;复原件表面上 93.6% 的点离原件不到 0.1 毫米,平均 0.13 毫米;原件表面上 74.3% 的点离复原件不到 0.1 毫米、81.8% 不到 0.5 毫米,平均 0.36 毫米。差别集中在没做出来的地方:外壳底边的 R25 圆角、内腔底部的 R25 圆角、侧面凸台根部的 R10 圆角、安装耳和底部凸台的各处小圆角(`rounded` 目前只能倒“绕一整圈、两边始终是同两个面”的边,这些边不满足,程序会打印跳过的原因);端面上刻的 “NIST” 字样没有做;安装耳下的锪平面原件是在斜底面上切出缺口,这里提高了 1.5 毫米、留在耳片里面(同一个斜面上切两次这样的缺口,目前布尔运算还合不拢)。
+
+`nist_gearbox_gaps_top.png` 和 `nist_gearbox_gaps_bottom.png` 是按距离着色的原件(绿色 < 0.1 毫米,依次到红色 > 5 毫米),`nist_gearbox_pair.png` 是原件(灰)和复原件(蓝)并排。
+
+做这个例子时修了内核的一个错误:两张曲面求交线时,搜索是沿一张曲面上的网格进行的,原来总是用第一张面的网格;一块大平板上打一个小孔时,孔比平板上网格的一格还小,交线会漏掉或者接错,孔就合不拢。现在网格放在格子更细的那张面上(测试 `nurbs_small_hole_in_wide_plate`)。
 
 ## 自由曲面实体(NURBS 面的 B-Rep)
 
@@ -523,7 +553,7 @@ src/           polygon solid csg primitives sweep pattern   多边形内核
 tools/         cad_cli.cpp:命令行工具 cad;cad_gui.cpp:图形界面(SDL2 + OpenGL + Dear ImGui);
                cad_web.cpp + web/index.html:网页版图形界面;gui_core.hpp:两个界面共用的文档和操作表;
                verify_freecad.py:用 FreeCAD 核对 NURBS 的 STEP 文件
-examples/      demo.cpp(多边形内核和 B-Rep 的示例零件)、benz.cpp(用 NURBS 面组搭的奔驰轿车)、freighter.cpp(原创科幻货运飞船)、rocket.cpp(原创运载火箭)、showcase.hpp(几个示例共用的渲染、切割和动画)、models/*.cad(模型文件)
+examples/      demo.cpp(多边形内核和 B-Rep 的示例零件)、benz.cpp(用 NURBS 面组搭的奔驰轿车)、freighter.cpp(原创科幻货运飞船)、rocket.cpp(原创运载火箭)、fighter.cpp(原创战斗机)、nist_gearbox.cpp(复原 NIST 测试零件 CTC-02)、showcase.hpp(几个示例共用的渲染、切割和动画)、models/*.cad(模型文件)
 tests/         自带的轻量测试框架,133 个测试
 third_party/   imgui/:Dear ImGui 1.93.1 的源码,只有图形界面用
 ```

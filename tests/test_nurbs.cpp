@@ -2508,6 +2508,31 @@ void checkSolid(const nurbs::Shell& shell, double volume, double relative) {
 
 }  // namespace
 
+TEST(nurbs_small_hole_in_wide_plate) {
+    // A pin hole through a plate many times its size: the search for where
+    // the hole's wall meets the plate must not lose the little loop (it
+    // went over a grid on the plate, whose cells were wider than the hole).
+    for (const double size : {150.0, 200.0, 400.0, 1000.0}) {
+        for (const double x : {0.0, 13.0, 35.0}) {
+            const nurbs::Shell plate = boxShell({-size / 2, -size / 2, -50}, {size, size, 100});
+            // The pin: a wall ruled between two circles, closed by flat ends.
+            const double r = 5.05;
+            const Vec3 base{x, x / 2, -30};
+            const Curve low = nurbs::arc(base, Vec3{r, 0, 0}, Vec3{0, r, 0}, 0.0, 2.0 * kPi);
+            const Curve high = nurbs::arc(base + Vec3{0, 0, 85}, Vec3{r, 0, 0}, Vec3{0, r, 0}, 0.0, 2.0 * kPi);
+            std::vector<nurbs::TrimmedSurface> faces{nurbs::trimmed(nurbs::ruled(low, high))};
+            for (const Curve* end : {&low, &high}) {
+                std::vector<Vec3> ring = nurbs::polyline(*end, 1e-4);
+                ring.pop_back();
+                faces.push_back(nurbs::flat(ring));
+            }
+            const nurbs::Shell pin = nurbs::sew(faces);
+            CHECK(pin.closed());
+            checkSolid(nurbs::subtract(plate, pin), size * size * 100.0 - kPi * r * r * 80.0, 1e-4);
+        }
+    }
+}
+
 TEST(nurbs_shell_booleans) {
     // Two boxes, one shifted against the other: all three exact.
     {

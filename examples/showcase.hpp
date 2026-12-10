@@ -172,8 +172,102 @@ struct Painted {
 // The meshes seen from a direction (degrees round from the nose towards
 // the left side, and up), without perspective. Framed to fit them, or
 // with `centre` in the middle and `across` mm from side to side.
+// The shadow the parts cast on the ground (the plane z = ground) under a
+// sun fixed in the world, as a soft grid of darkness from 0 to 1. Cast
+// once for a model, it stays where it is while the camera goes round.
+struct Shadow {
+    double ground = 0.0, x0 = 0.0, y0 = 0.0, cell = 1.0;
+    int nx = 0, ny = 0;
+    std::vector<float> dark;
+
+    double at(double x, double y) const {
+        const double u = (x - x0) / cell, v = (y - y0) / cell;
+        const int i = static_cast<int>(std::floor(u)), j = static_cast<int>(std::floor(v));
+        if (i < 0 || j < 0 || i + 1 >= nx || j + 1 >= ny) return 0.0;
+        const double fu = u - i, fv = v - j;
+        const auto d = [&](int a, int b) { return static_cast<double>(dark[static_cast<std::size_t>(b) * nx + a]); };
+        return (d(i, j) * (1 - fu) + d(i + 1, j) * fu) * (1 - fv) + (d(i, j + 1) * (1 - fu) + d(i + 1, j + 1) * fu) * fv;
+    }
+};
+
+inline const Vec3 kSun = Vec3{-0.35, 0.45, 1.0}.normalized();
+
+inline Shadow castShadow(const std::vector<Painted>& parts, double ground, int cellsAcross = 700) {
+    Shadow shadow;
+    shadow.ground = ground;
+    const auto onGround = [&](const Vec3& p) {
+        const Vec3 q = p - kSun * ((p.z - ground) / kSun.z);
+        return std::pair<double, double>{q.x, q.y};
+    };
+    double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
+    for (const Painted& part : parts) {
+        for (const Vec3& p : part.mesh.vertices) {
+            const auto [x, y] = onGround(p);
+            x0 = std::min(x0, x);
+            x1 = std::max(x1, x);
+            y0 = std::min(y0, y);
+            y1 = std::max(y1, y);
+        }
+    }
+    if (!(x1 > x0)) return shadow;
+    const double margin = 0.08 * std::max(x1 - x0, y1 - y0);
+    shadow.cell = (std::max(x1 - x0, y1 - y0) + 2 * margin) / cellsAcross;
+    shadow.x0 = x0 - margin;
+    shadow.y0 = y0 - margin;
+    shadow.nx = static_cast<int>((x1 - x0 + 2 * margin) / shadow.cell) + 2;
+    shadow.ny = static_cast<int>((y1 - y0 + 2 * margin) / shadow.cell) + 2;
+    std::vector<float> hit(static_cast<std::size_t>(shadow.nx) * shadow.ny, 0.0f);
+    for (const Painted& part : parts) {
+        for (const auto& t : part.mesh.triangles) {
+            double px[3], py[3];
+            for (int k = 0; k < 3; ++k) {
+                const auto [x, y] = onGround(part.mesh.vertices[t[static_cast<std::size_t>(k)]]);
+                px[k] = (x - shadow.x0) / shadow.cell;
+                py[k] = (y - shadow.y0) / shadow.cell;
+            }
+            const double area = (px[1] - px[0]) * (py[2] - py[0]) - (px[2] - px[0]) * (py[1] - py[0]);
+            if (std::abs(area) < 1e-12) continue;
+            const int c0 = std::max(0, static_cast<int>(std::floor(std::min({px[0], px[1], px[2]}))));
+            const int c1 = std::min(shadow.nx - 1, static_cast<int>(std::ceil(std::max({px[0], px[1], px[2]}))));
+            const int r0 = std::max(0, static_cast<int>(std::floor(std::min({py[0], py[1], py[2]}))));
+            const int r1 = std::min(shadow.ny - 1, static_cast<int>(std::ceil(std::max({py[0], py[1], py[2]}))));
+            for (int r = r0; r <= r1; ++r) {
+                for (int c = c0; c <= c1; ++c) {
+                    const double x = c + 0.5, y = r + 0.5;
+                    const double w0 = ((px[1] - x) * (py[2] - y) - (px[2] - x) * (py[1] - y)) / area;
+                    const double w1 = ((px[2] - x) * (py[0] - y) - (px[0] - x) * (py[2] - y)) / area;
+                    if (w0 < 0.0 || w1 < 0.0 || w0 + w1 > 1.0) continue;
+                    hit[static_cast<std::size_t>(r) * shadow.nx + c] = 1.0f;
+                }
+            }
+        }
+    }
+    // Soft edges: a few passes of a small blur.
+    for (int pass = 0; pass < 3; ++pass) {
+        std::vector<float> next(hit.size(), 0.0f);
+        for (int r = 0; r < shadow.ny; ++r) {
+            for (int c = 0; c < shadow.nx; ++c) {
+                float sum = 0.0f;
+                int n = 0;
+                for (int dr = -2; dr <= 2; ++dr) {
+                    for (int dc = -2; dc <= 2; ++dc) {
+                        const int rr = r + dr, cc = c + dc;
+                        if (rr < 0 || cc < 0 || rr >= shadow.ny || cc >= shadow.nx) continue;
+                        sum += hit[static_cast<std::size_t>(rr) * shadow.nx + cc];
+                        ++n;
+                    }
+                }
+                next[static_cast<std::size_t>(r) * shadow.nx + c] = sum / static_cast<float>(n);
+            }
+        }
+        hit = std::move(next);
+    }
+    shadow.dark = std::move(hit);
+    return shadow;
+}
+
 inline Image picture(const std::vector<Painted>& parts, double azimuth, double elevation, int width, int height,
-              const Vec3* centre = nullptr, double across = 0.0) {
+              const Vec3* centre = nullptr, double across = 0.0, const Shadow* shadow = nullptr) {
     const double a = azimuth * kPi / 180.0, e = elevation * kPi / 180.0;
     const Vec3 toEye{-std::cos(e) * std::cos(a), std::cos(e) * std::sin(a), std::sin(e)};
     const Vec3 right = cross(Vec3{0, 0, 1}, toEye).normalized();
@@ -198,6 +292,19 @@ inline Image picture(const std::vector<Painted>& parts, double azimuth, double e
     for (int row = 0; row < H; ++row) {  // a pale ground, darker towards the bottom
         const double t = static_cast<double>(row) / H;
         for (int col = 0; col < W; ++col) shade[static_cast<std::size_t>(row) * W + col] = Vec3{0.93, 0.94, 0.96} * (1.0 - 0.12 * t);
+    }
+    // The shadow on the ground, where the view looks down onto it: each
+    // pixel's line of sight met with the ground.
+    if (shadow && !shadow->dark.empty() && toEye.z > 0.02) {
+        for (int row = 0; row < H; ++row) {
+            for (int col = 0; col < W; ++col) {
+                const double sx = (col + 0.5 - 0.5 * W) / scale + cx, sy = -(row + 0.5 - 0.5 * H) / scale + cy;
+                const Vec3 onView = right * sx + up * sy;
+                const Vec3 g = onView + toEye * ((shadow->ground - onView.z) / toEye.z);
+                const double d = shadow->at(g.x, g.y);
+                if (d > 0.0) shade[static_cast<std::size_t>(row) * W + col] = shade[static_cast<std::size_t>(row) * W + col] * (1.0 - 0.42 * d);
+            }
+        }
     }
     for (std::size_t which = 0; which < parts.size(); ++which) {
         const Painted& part = parts[which];
@@ -449,6 +556,44 @@ inline void makeFilm(const std::string& directory, const std::string& name, cons
     if (pclose(pipe) != 0) throw std::runtime_error("ffmpeg failed");
     std::printf("[%6.1f s] wrote %s (%zu frames, %.1f s) and %s\n", seconds(), path.c_str(), frames.size(),
                 static_cast<double>(frames.size()) / fps, captionsPath.c_str());
+}
+
+// The finished model on show: the camera goes once all the way round it,
+// rising and falling and closing in a little, with its shadow on the
+// ground. Writes <directory>/<name>_showcase.mp4.
+inline void makeShowcase(const std::string& directory, const std::string& name, const std::vector<Painted>& parts,
+                         double ground, double secondsLong = 16.0) {
+    const int width = film.width, height = film.height, fps = 30;
+    const Shadow shadow = castShadow(parts, ground);
+    const int n = static_cast<int>(std::lround(secondsLong * fps));
+    const std::string path = directory + "/" + name + "_showcase.mp4";
+    const std::string command = "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb24 -s " + std::to_string(width) + "x" +
+                                std::to_string(height) + " -r " + std::to_string(fps) +
+                                " -i - -c:v libx264 -preset slow -crf 17 -pix_fmt yuv420p -movflags +faststart '" + path + "'";
+    std::FILE* pipe = popen(command.c_str(), "w");
+    if (!pipe) throw std::runtime_error("cannot start ffmpeg");
+    const auto render = [&](int i) {
+        const double share = static_cast<double>(i) / n;
+        const double smooth = share * share * (3.0 - 2.0 * share);
+        const double azimuth = 30.0 + 360.0 * smooth;
+        const double elevation = 18.0 + 12.0 * std::sin(2.0 * kPi * share);
+        const double across = film.across * (0.88 + 0.12 * std::cos(2.0 * kPi * share));
+        return picture(parts, azimuth, elevation, width, height, &film.centre, across, &shadow);
+    };
+    const int threads = static_cast<int>(std::clamp<unsigned>(std::thread::hardware_concurrency(), 1, 8));
+    for (int start = 0; start < n; start += threads) {
+        std::vector<std::future<Image>> batch;
+        for (int k = start; k < std::min(n, start + threads); ++k) batch.push_back(std::async(std::launch::async, render, k));
+        for (std::future<Image>& image : batch) {
+            const Image done = image.get();
+            if (std::fwrite(done.rgb.data(), 1, done.rgb.size(), pipe) != done.rgb.size()) {
+                pclose(pipe);
+                throw std::runtime_error("ffmpeg stopped taking frames");
+            }
+        }
+    }
+    if (pclose(pipe) != 0) throw std::runtime_error("ffmpeg failed");
+    std::printf("[%6.1f s] wrote %s (%d frames)\n", seconds(), path.c_str(), n);
 }
 
 }  // namespace showcase
