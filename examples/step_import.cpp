@@ -4,7 +4,10 @@
 // what was read: counts, volume and bounds, pictures from four sides, a
 // film going round it, and the assembly written again as STEP and as STL.
 //
-//   cad_step_import <in.step> <out directory> [name] [sag mm]
+//   cad_step_import <in.step> <out directory> [name] [sag mm] [--y-up]
+//
+// --y-up: the file has y pointing up (as several CAD systems do); the
+// assembly is turned so that z does, for the pictures and the files.
 //
 // Writes <name>.step, <name>.stl, <name>_*.png and <name>_showcase.mp4
 // (the last when ffmpeg is on the path).
@@ -16,6 +19,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <future>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -28,16 +33,100 @@
 using namespace cad;
 using namespace showcase;
 
+namespace {
+
+// The assembly put together: the parts, lowest first, come down one after
+// another from above onto their places while the camera goes slowly round;
+// then once more all the way round the whole. Writes <name>_assembly.mp4.
+void makeAssemblyFilm(const std::string& directory, const std::string& name, const std::vector<Painted>& parts,
+                      const Vec3& middle, double across, double seconds) {
+    const int width = film.width, height = film.height, fps = 30;
+    std::vector<std::size_t> order(parts.size());
+    std::vector<double> bottom(parts.size(), 1e300);
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        order[i] = i;
+        for (const Vec3& p : parts[i].mesh.vertices) bottom[i] = std::min(bottom[i], p.z);
+    }
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return bottom[a] < bottom[b]; });
+    const int building = static_cast<int>(std::lround(seconds * fps));
+    const int round = 10 * fps;
+    const double fall = 0.8 * fps;           // frames a part takes to come down
+    const double drop = 0.35 * across;       // from how high
+    const double start = (building - fall) / static_cast<double>(std::max<std::size_t>(parts.size(), 1));  // frames between parts
+    const std::string path = directory + "/" + name + "_assembly.mp4";
+    const std::string command = "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb24 -s " + std::to_string(width) + "x" +
+                                std::to_string(height) + " -r " + std::to_string(fps) +
+                                " -i - -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -movflags +faststart '" + path + "'";
+    std::FILE* pipe = popen(command.c_str(), "w");
+    if (!pipe) throw std::runtime_error("cannot start ffmpeg");
+    const auto render = [&](int frame) {
+        std::vector<const Painted*> shown;
+        std::vector<Painted> moving;  // the parts on their way down, moved
+        moving.reserve(order.size());
+        double azimuth = 30.0 + 50.0 * frame / building, elevation = 24.0;
+        if (frame >= building) {
+            const double share = static_cast<double>(frame - building) / round;
+            azimuth = 80.0 + 360.0 * share * share * (3.0 - 2.0 * share);
+            elevation = 24.0 - 6.0 * std::sin(kPi * share);
+        }
+        for (std::size_t k = 0; k < order.size(); ++k) {
+            const double t = (frame - k * start) / fall;  // 0 when it sets off, 1 when it is in place
+            if (t <= 0.0) break;
+            const Painted& part = parts[order[k]];
+            if (t >= 1.0) {
+                shown.push_back(&part);
+                continue;
+            }
+            const double left = 1.0 - t;
+            const double lift = drop * left * left;  // comes down slower and slower
+            moving.push_back(part);
+            for (Vec3& p : moving.back().mesh.vertices) p.z += lift;
+            shown.push_back(&moving.back());
+        }
+        return pictureOf(shown, azimuth, elevation, width, height, &middle, across);
+    };
+    const int total = building + round;
+    const int threads = static_cast<int>(std::clamp<unsigned>(std::thread::hardware_concurrency(), 1, 8));
+    for (int first = 0; first < total; first += threads) {
+        std::vector<std::future<Image>> batch;
+        for (int k = first; k < std::min(total, first + threads); ++k) batch.push_back(std::async(std::launch::async, render, k));
+        for (std::future<Image>& image : batch) {
+            const Image done = image.get();
+            if (std::fwrite(done.rgb.data(), 1, done.rgb.size(), pipe) != done.rgb.size()) {
+                pclose(pipe);
+                throw std::runtime_error("ffmpeg stopped taking frames");
+            }
+        }
+    }
+    if (pclose(pipe) != 0) throw std::runtime_error("ffmpeg failed");
+    std::printf("[%6.1f s] wrote %s (%d frames)\n", showcase::seconds(), path.c_str(), total);
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::fprintf(stderr, "usage: %s <in.step> <out directory> [name] [sag mm]\n", argv[0]);
+    std::vector<std::string> args;
+    bool yUp = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--y-up") {
+            yUp = true;
+        } else {
+            args.push_back(argv[i]);
+        }
+    }
+    if (args.size() < 2) {
+        std::fprintf(stderr, "usage: %s <in.step> <out directory> [name] [sag mm] [--y-up]\n", argv[0]);
         return 2;
     }
-    const std::string input = argv[1], directory = argv[2];
-    const std::string name = argc > 3 ? argv[3] : "assembly";
-    const double sag = argc > 4 ? std::atof(argv[4]) : 0.01;
+    const std::string input = args[0], directory = args[1];
+    const std::string name = args.size() > 2 ? args[2] : "assembly";
+    const double sag = args.size() > 3 ? std::atof(args[3].c_str()) : 0.01;
     try {
-        const nurbs::StepImport in = nurbs::importStep(input, sag);
+        nurbs::StepImport in = nurbs::importStep(input, sag);
+        if (yUp) {
+            const Mat4 up = Mat4::rotation({1, 0, 0}, 0.5 * kPi);
+            for (nurbs::Instance& instance : in.assembly.instances) instance.placement = up * instance.placement;
+        }
         const nurbs::Assembly& assembly = in.assembly;
         std::printf("[%6.1f s] read '%s': %zu parts, %zu instances\n", seconds(), assembly.name.c_str(), assembly.parts.size(),
                     assembly.instances.size());
@@ -65,7 +154,7 @@ int main(int argc, char** argv) {
                 Measured& m = measured[i];
                 try {
                     const nurbs::Shell shell = assembly.placed(static_cast<int>(i));
-                    m.mesh = shell.tessellate(4, 4);
+                    m.mesh = shell.tessellate(2, 2);
                     m.drawn = true;
                     m.area = shell.area();
                     m.closed = shell.closed();
@@ -122,6 +211,7 @@ int main(int argc, char** argv) {
         if (std::system("command -v ffmpeg > /dev/null 2>&1") == 0) {
             film.centre = middle;
             film.across = across;
+            makeAssemblyFilm(directory, name, painted, middle, across, 40.0);
             makeShowcase(directory, name, painted, low.z, 16.0);
         }
     } catch (const std::exception& e) {

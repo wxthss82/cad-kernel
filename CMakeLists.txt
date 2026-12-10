@@ -97,6 +97,8 @@ if(CAD_BUILD_EXAMPLES)
   target_link_libraries(cad_nist_gearbox PRIVATE cad::cad)
   add_executable(cad_step_import examples/step_import.cpp)
   target_link_libraries(cad_step_import PRIVATE cad::cad)
+  add_executable(cad_features examples/features.cpp)
+  target_link_libraries(cad_features PRIVATE cad::cad)
 endif()
 
 if(CAD_BUILD_TESTS)

@@ -266,15 +266,22 @@ inline Shadow castShadow(const std::vector<Painted>& parts, double ground, int c
     return shadow;
 }
 
-inline Image picture(const std::vector<Painted>& parts, double azimuth, double elevation, int width, int height,
-              const Vec3* centre = nullptr, double across = 0.0, const Shadow* shadow = nullptr) {
+inline const Painted& paintedOf(const Painted& part) { return part; }
+inline const Painted& paintedOf(const Painted* part) { return *part; }
+
+// The same for parts held elsewhere (a vector of pointers to them), so
+// that a film need not copy them for every frame.
+template <class Parts>
+Image pictureOf(const Parts& parts, double azimuth, double elevation, int width, int height, const Vec3* centre = nullptr,
+                double across = 0.0, const Shadow* shadow = nullptr) {
     const double a = azimuth * kPi / 180.0, e = elevation * kPi / 180.0;
     const Vec3 toEye{-std::cos(e) * std::cos(a), std::cos(e) * std::sin(a), std::sin(e)};
     const Vec3 right = cross(Vec3{0, 0, 1}, toEye).normalized();
     const Vec3 up = cross(toEye, right);
     const Vec3 light = (toEye + up * 0.7 + right * 0.4).normalized();
     double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
-    for (const Painted& part : parts) {
+    for (const auto& held : parts) {
+        const Painted& part = paintedOf(held);
         for (const Vec3& p : part.mesh.vertices) {
             x0 = std::min(x0, dot(p, right));
             x1 = std::max(x1, dot(p, right));
@@ -307,7 +314,7 @@ inline Image picture(const std::vector<Painted>& parts, double azimuth, double e
         }
     }
     for (std::size_t which = 0; which < parts.size(); ++which) {
-        const Painted& part = parts[which];
+        const Painted& part = paintedOf(parts[which]);
         for (const auto& t : part.mesh.triangles) {
             const Vec3& A = part.mesh.vertices[t[0]];
             const Vec3& B = part.mesh.vertices[t[1]];
@@ -388,6 +395,11 @@ inline Image picture(const std::vector<Painted>& parts, double azimuth, double e
 }
 
 // ---- the film of the build (--film)
+
+inline Image picture(const std::vector<Painted>& parts, double azimuth, double elevation, int width, int height,
+                     const Vec3* centre = nullptr, double across = 0.0, const Shadow* shadow = nullptr) {
+    return pictureOf(parts, azimuth, elevation, width, height, centre, across, shadow);
+}
 
 struct Scene {
     std::string caption;  // a caption that starts with # is a title

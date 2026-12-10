@@ -451,6 +451,33 @@ cmake --build build --target cad_nist_gearbox
 
 做这个例子时修了内核的一个错误:两张曲面求交线时,搜索是沿一张曲面上的网格进行的,原来总是用第一张面的网格;一块大平板上打一个小孔时,孔比平板上网格的一格还小,交线会漏掉或者接错,孔就合不拢。现在网格放在格子更细的那张面上(测试 `nurbs_small_hole_in_wide_plate`)。
 
+## 示例:读入大型开源装配体 OLSK Large CNC
+
+`nurbs::importStep(path, sag)`(`src/step_assembly.cpp`)把其他 CAD 系统写出的 STEP 装配体(AP203、AP214、AP242)读成 `nurbs::Assembly`:产品树(`NEXT_ASSEMBLY_USAGE_OCCURRENCE` 加 `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` 的变换、`MAPPED_ITEM`)展开成零件和带位姿的实例,长度换算成毫米,颜色取自实体或面上的 `STYLED_ITEM`。每个面变成它所在曲面(平面、圆柱、圆锥、球、圆环、B 样条)的精确 NURBS 片,用沿边(直线、折线、圆、椭圆、B 样条)取点的环裁剪,弦高不超过 `sag`;接缝边、极点和绕整圈的面(包括封闭的样条面)都能处理。每个实体按自己的情况选缝合公差:要盖得住文件里边偏离面的距离,又要小于最短的边;窄的合不拢时再试宽的,取开口最少的那个。结果里有统计:实体数、合不拢的实体、读不出的面,以及逐条的原因。
+
+`examples/step_import.cpp`(目标 `cad_step_import`)读任意 STEP 装配体,打印统计,重新写出 STEP 和 STL,输出四个方向的图、零件逐个落位的组装动画(`_assembly.mp4`)和绕一圈的展示视频:
+
+```
+cmake --build build --target cad_step_import
+./build/cad_step_import 输入.step 输出目录 名字 [弦高] [--y-up]   # --y-up:文件以 y 轴朝上时转正
+```
+
+试读的是 Open Lab Starter Kit 的 OLSK Large CNC(<https://github.com/Open-Lab-Starter-Kit/OLSK-Large-CNC>,`OLSK_Large_CNC_V1/cad/OLSK-Large-CNC-V1.step`,75 MB,CERN-OHL-W-2.0 许可)。FreeCAD 读原文件得到 967 个实体、28,009 个面、体积 107,489,691 mm³。本内核读出 966 个零件、966 个实例,28,009 个面全部读出,960 个实体闭合,闭合部分体积 104,297,418 mm³;5 个实体有少量边合不拢(一根滚珠丝杠、两个锁紧螺母、一个 M8 螺母、一个线夹),1 个实体因一个面三角化失败而缺失。读入约 3 分钟,整套输出(含两段视频)约 30 分钟。重新写出的 STEP 由 FreeCAD 读入为 975 个实体,全部合法,体积 104,278,426 mm³,和本内核算的相差 0.02%。
+
+## 示例:倒角、圆角、拔模和抽壳的零件陈列
+
+`examples/features.cpp`(目标 `cad_features`)用精确 B-Rep 的修饰特征造两组原创零件,每一步都检查实体合法并打印精确体积,然后把零件分前后两排交错摆在地上(后排的落在前排的空当里,从前面看互不遮挡),输出特写拼图、总览图、俯视图、绕一圈的视频和 STEP/STL:
+
+```
+cmake --build build --target cad_features
+./build/cad_features 输出目录                  # 约两分钟
+./build/cad_features 输出目录 --only gear      # 只造一个零件,看它每一步
+```
+
+第一组(`features_*`)十个:拔模抽壳的托盘、圆角倒角的轴承座、六角螺母、阶梯轴、全圆角块、拔模抽壳的杯子、放样抽壳的料斗、扫掠抽壳的弯管、12 齿旋钮、L 形电机支架。第二组(`masterpieces_*`)六个多特征叠加的零件:压铸散热器(15 片散热片拔模 1°、片根圆角、片顶倒角、沉头孔)、注塑外壳(圆角、拔模、抽壳、十字加强筋、螺丝柱和盲孔、散热槽)、24 齿渐开线直齿轮(两面减重环槽、槽底圆角、减重孔、键槽,2340 个面)、12 片后弯叶片的离心叶轮(2004 个面)、飞轮(辐板根部圆角、减重孔、全部倒角)、开槽螺母。
+
+布尔运算目前只接受交线是直线或圆的情形,所以斜面和圆柱、倒角锥面和开槽平面这样会交出椭圆或双曲线的组合要在设计上避开(散热器只拔长边侧壁,开槽螺母的冠顶不倒角,等等);程序遇到做不了的一步会打印原因并跳过。
+
 ## 自由曲面实体(NURBS 面的 B-Rep)
 
 `brep::Body` 的面可以落在 NURBS 曲面上,边可以落在 NURBS 曲线上(`SurfaceType::Spline`、`CurveType::Spline`)。这样的实体和解析曲面的实体一样可以检查拓扑、算质量属性、离散成水密网格、做刚体变换、读写 STEP(`ADVANCED_FACE` 落在 `B_SPLINE_SURFACE_WITH_KNOTS` 上,是真正的 `MANIFOLD_SOLID_BREP`,不再只是裸曲面)。
@@ -553,7 +580,7 @@ src/           polygon solid csg primitives sweep pattern   多边形内核
 tools/         cad_cli.cpp:命令行工具 cad;cad_gui.cpp:图形界面(SDL2 + OpenGL + Dear ImGui);
                cad_web.cpp + web/index.html:网页版图形界面;gui_core.hpp:两个界面共用的文档和操作表;
                verify_freecad.py:用 FreeCAD 核对 NURBS 的 STEP 文件
-examples/      demo.cpp(多边形内核和 B-Rep 的示例零件)、benz.cpp(用 NURBS 面组搭的奔驰轿车)、freighter.cpp(原创科幻货运飞船)、rocket.cpp(原创运载火箭)、fighter.cpp(原创战斗机)、nist_gearbox.cpp(复原 NIST 测试零件 CTC-02)、showcase.hpp(几个示例共用的渲染、切割和动画)、models/*.cad(模型文件)
+examples/      demo.cpp(多边形内核和 B-Rep 的示例零件)、benz.cpp(用 NURBS 面组搭的奔驰轿车)、freighter.cpp(原创科幻货运飞船)、rocket.cpp(原创运载火箭)、fighter.cpp(原创战斗机)、nist_gearbox.cpp(复原 NIST 测试零件 CTC-02)、step_import.cpp(读入任意 STEP 装配体并展示)、features.cpp(倒角、圆角、拔模、抽壳的零件陈列)、showcase.hpp(几个示例共用的渲染、切割和动画)、models/*.cad(模型文件)
 tests/         自带的轻量测试框架,133 个测试
 third_party/   imgui/:Dear ImGui 1.93.1 的源码,只有图形界面用
 ```
