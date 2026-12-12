@@ -140,8 +140,11 @@ public:
     // picking single faces. Neighbouring faces meet point for point.
     std::vector<Solid> tessellateFaces(int segments = 48) const;
 
-    // Rigid motion only; throws std::invalid_argument for scaling or shear.
+    // Rotations, translations and scaling by one factor every way (radii and
+    // lengths grow by it, angles stay); throws std::invalid_argument for
+    // scaling by different factors, shear or mirroring.
     Body transformed(const Mat4& m) const;
+    Body scaled(double factor) const { return transformed(Mat4::scaling({factor, factor, factor})); }
     Body translated(const Vec3& t) const { return transformed(Mat4::translation(t)); }
     Body rotated(const Vec3& axis, double angleRadians) const {
         return transformed(Mat4::rotation(axis, angleRadians));

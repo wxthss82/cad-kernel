@@ -1237,33 +1237,41 @@ std::vector<Solid> Body::tessellateFaces(int segments) const {
 }
 
 Body Body::transformed(const Mat4& m) const {
-    // Radii and angles survive only under rotations and translations.
+    // Circles stay circles and angles stay angles under rotations,
+    // translations and scaling by the same factor every way; radii and
+    // lengths along the axes then grow by that factor.
     const Vec3 cx = m.transformVector({1.0, 0.0, 0.0});
     const Vec3 cy = m.transformVector({0.0, 1.0, 0.0});
     const Vec3 cz = m.transformVector({0.0, 0.0, 1.0});
-    const bool rigid = std::abs(cx.length() - 1.0) < 1e-9 && std::abs(cy.length() - 1.0) < 1e-9 &&
-                       std::abs(cz.length() - 1.0) < 1e-9 && std::abs(dot(cx, cy)) < 1e-9 &&
-                       std::abs(dot(cx, cz)) < 1e-9 && std::abs(dot(cy, cz)) < 1e-9 &&
-                       m.linearDeterminant() > 0.0;
-    require(rigid, "brep: only rotations and translations can be applied to a body");
+    const double scale = cx.length();
+    const double eps = 1e-9 * std::max(scale, 1.0);
+    const bool similar = scale > 1e-12 && std::abs(cy.length() - scale) < eps && std::abs(cz.length() - scale) < eps &&
+                         std::abs(dot(cx, cy)) < eps * scale && std::abs(dot(cx, cz)) < eps * scale &&
+                         std::abs(dot(cy, cz)) < eps * scale && m.linearDeterminant() > 0.0;
+    require(similar, "brep: only rotations, translations and scaling by the same factor every way can be applied to a body");
 
     const auto moveFrame = [&](Frame& f) {
         f.origin = m.transformPoint(f.origin);
-        f.z = m.transformVector(f.z);
-        f.x = m.transformVector(f.x);
+        f.z = m.transformVector(f.z) / scale;
+        f.x = m.transformVector(f.x) / scale;
     };
     Body out = *this;
     for (Vec3& v : out.vertices) v = m.transformPoint(v);
     for (Edge& e : out.edges) {
         moveFrame(e.frame);
+        e.radius *= scale;
         if (e.spline) e.spline = std::make_shared<nurbs::Curve>(e.spline->transformed(m));
     }
     for (Face& f : out.faces) {
         moveFrame(f.surface.frame);
+        f.surface.radius *= scale;
+        f.surface.minorRadius *= scale;
         if (f.surface.spline) {
             f.surface.spline = std::make_shared<nurbs::Surface>(f.surface.spline->transformed(m));
         }
     }
+    // Lengths along an axis (the v of cylinders and cones) scale too.
+    if (std::abs(scale - 1.0) > 1e-12) out.deriveDomains();
     return out;
 }
 

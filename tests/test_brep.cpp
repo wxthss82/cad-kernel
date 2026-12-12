@@ -254,7 +254,17 @@ TEST(brep_rigid_motion_keeps_the_body_valid) {
     CHECK_REL(turned.massProperties().inertia.yy, torus.massProperties().inertia.zz);
     CHECK_REL(turned.massProperties().inertia.zz, torus.massProperties().inertia.xx);
 
-    CHECK_THROWS(torus.transformed(Mat4::scaling({2.0, 2.0, 2.0})));
+    // Scaled the same every way, every kind of face stays what it is.
+    for (const brep::Body& body : oneOfEach()) {
+        const brep::Body big = body.scaled(2.0).rotated({1.0, 2.0, 3.0}, 0.4).translated({5.0, -2.0, 1.0});
+        CHECK(big.validate().ok());
+        CHECK_REL(big.massProperties().volume, 8.0 * body.massProperties().volume);
+        CHECK_REL(big.massProperties().surfaceArea, 4.0 * body.massProperties().surfaceArea);
+        const brep::Body small = body.scaled(0.25);
+        CHECK(small.validate().ok());
+        CHECK_REL(small.massProperties().volume, body.massProperties().volume / 64.0);
+    }
+    CHECK_THROWS(torus.transformed(Mat4::scaling({2.0, 2.0, 1.0})));
     CHECK_THROWS(torus.transformed(Mat4::reflection({0.0, 0.0, 1.0}, 0.0)));
 }
 

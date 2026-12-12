@@ -247,6 +247,46 @@ Body roundPiece(const Blend& blend, const Body& body, int index, const Corner& c
     return solid.transformed(placement(e.frame.x, e.frame.y(), e.frame.z, e.frame.origin));
 }
 
+// The box round a body, its circles included, widened by `margin`.
+AABB boxOfBody(const Body& b, double margin) {
+    AABB box;
+    for (const Vec3& v : b.vertices) box.expand(v);
+    for (const Edge& e : b.edges) {
+        if (e.type != CurveType::Circle) continue;
+        box.expand(e.frame.origin - Vec3{e.radius, e.radius, e.radius});
+        box.expand(e.frame.origin + Vec3{e.radius, e.radius, e.radius});
+    }
+    for (const Face& f : b.faces) {
+        if (f.surface.type == SurfaceType::Sphere || f.surface.type == SurfaceType::Torus) {
+            const double r = f.surface.radius + f.surface.minorRadius;
+            box.expand(f.surface.frame.origin - Vec3{r, r, r});
+            box.expand(f.surface.frame.origin + Vec3{r, r, r});
+        }
+    }
+    box.expand(box.min - Vec3{margin, margin, margin});
+    box.expand(box.max + Vec3{margin, margin, margin});
+    return box;
+}
+
+// Another body's shells added to a body (they must not touch).
+void appendBody(Body& into, const Body& b) {
+    const int vertexBase = static_cast<int>(into.vertices.size());
+    const int edgeBase = static_cast<int>(into.edges.size());
+    into.vertices.insert(into.vertices.end(), b.vertices.begin(), b.vertices.end());
+    for (Edge e : b.edges) {
+        e.start += vertexBase;
+        e.end += vertexBase;
+        into.edges.push_back(e);
+    }
+    for (Face f : b.faces) {
+        for (Loop& loop : f.loops) {
+            for (OrientedEdge& oe : loop.edges) oe.edge += edgeBase;
+            if (loop.vertex >= 0) loop.vertex += vertexBase;
+        }
+        into.faces.push_back(std::move(f));
+    }
+}
+
 Body apply(const Body& body, const std::vector<int>& chosen, const Blend& blend) {
     if (!(blend.size > 0.0) || !std::isfinite(blend.size)) blend.bad("the size must be positive");
     if (hasSplines(body)) {
@@ -366,8 +406,36 @@ Body apply(const Body& body, const std::vector<int>& chosen, const Blend& blend)
     }
     pieces.insert(pieces.end(), balls.begin(), balls.end());
 
+    // One boolean per piece costs as many passes over the whole body as
+    // there are edges: thousands on a gear. Pieces that do not touch are
+    // taken off (or put on) together, as one body of several shells. A
+    // piece joins an earlier batch of its own kind when it misses every
+    // piece of that batch and every piece of the other kind that comes
+    // after it, so the result is as if they were done one by one.
+    struct Batch {
+        bool remove = true;
+        std::vector<std::size_t> members;
+    };
+    std::vector<AABB> boxes;
+    for (const Piece& piece : pieces) boxes.push_back(boxOfBody(piece.solid, 1e-6 * std::max(1.0, blend.size)));
+    std::vector<Batch> batches;
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        std::size_t chosen = batches.size();
+        for (std::size_t b = batches.size(); b-- > 0;) {
+            bool touches = false;
+            for (const std::size_t j : batches[b].members) touches = touches || boxes[i].overlaps(boxes[j]);
+            if (batches[b].remove == pieces[i].remove) {
+                if (!touches) chosen = b;
+            } else if (touches) {
+                break;  // cannot be done before this one
+            }
+        }
+        if (chosen == batches.size()) batches.push_back({pieces[i].remove, {}});
+        batches[chosen].members.push_back(i);
+    }
+
     Body result = body;
-    for (const Piece& piece : pieces) {
+    const auto one = [&](const Piece& piece) {
         try {
             result = piece.remove ? subtract(result, piece.solid) : unite(result, piece.solid);
         } catch (const std::runtime_error& error) {
@@ -375,6 +443,22 @@ Body apply(const Body& body, const std::vector<int>& chosen, const Blend& blend)
                          error.what() + ")");
         }
         if (result.faces.empty()) blend.bad("the size is so large that nothing is left");
+    };
+    for (const Batch& batch : batches) {
+        if (batch.members.size() == 1) {
+            one(pieces[batch.members.front()]);
+            continue;
+        }
+        Body together;
+        for (const std::size_t i : batch.members) appendBody(together, pieces[i].solid);
+        try {
+            Body next = batch.remove ? subtract(result, together) : unite(result, together);
+            if (next.faces.empty()) blend.bad("the size is so large that nothing is left");
+            result = std::move(next);
+        } catch (const std::runtime_error&) {
+            // Done one by one, to say which edge cannot be blended.
+            for (const std::size_t i : batch.members) one(pieces[i]);
+        }
     }
     result.name = body.name;
     return result;

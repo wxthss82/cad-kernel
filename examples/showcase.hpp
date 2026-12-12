@@ -168,6 +168,10 @@ inline nurbs::Shell carve(nurbs::Shell& body, const nurbs::Shell& cutter, const 
 
 inline constexpr Vec3 kUp{0.0, 0.0, 1.0};
 
+// Told of each step that is done (the part, the step, the body before and
+// after it), for a film of the making; empty when no one is listening.
+inline std::function<void(const char*, const char*, const brep::Body&, const brep::Body&)> onStep;
+
 // One step of a part: done, or reported and left out (the part stays as it
 // was before it).
 inline brep::Body step(const char* part, const char* what, const brep::Body& before,
@@ -181,6 +185,7 @@ inline brep::Body step(const char* part, const char* what, const brep::Body& bef
         }
         std::printf("  %-18s %-34s %3zu faces, volume %10.1f mm3\n", part, what, after.faces.size(),
                     after.massProperties().volume);
+        if (onStep) onStep(part, what, before, after);
         return after;
     } catch (const std::exception& e) {
         std::printf("  %-18s %-34s failed (%s), left out\n", part, what, e.what());
