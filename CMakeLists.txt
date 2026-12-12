@@ -121,6 +121,8 @@ add_executable(cad_bridge examples/bridge.cpp)
 target_link_libraries(cad_bridge PRIVATE cad::cad)
 add_executable(cad_wind_turbine examples/wind_turbine.cpp)
 target_link_libraries(cad_wind_turbine PRIVATE cad::cad)
+add_executable(cad_hydropower examples/hydropower.cpp)
+target_link_libraries(cad_hydropower PRIVATE cad::cad)
 endif()
 
 if(CAD_BUILD_TESTS)

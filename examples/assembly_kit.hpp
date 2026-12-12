@@ -286,6 +286,7 @@ std::string materialOf(const std::string& name, const Vec3& c) {
     if (has({"glass", "window", "windscreen", "windshield"})) return "glass";
     if (has({"lamp", "lantern", "aviation light", "beacon", "floodlight"}) && !has({"pole", "arm", "base", "post", "mast", "bracket", "clamp"})) return "light";
     if (has({"tyre", "tire", "rubber", "fender cone", "air spring"})) return "rubber";
+    if (has({"riverbed", "bank rock", "terrace", "armour rock", "wall panel"})) return "concrete";
     if (sat < 0.06 && has({"pile", "pier", "plinth", "tower lift", "leg lift", "leg cap", "leg plinth", "leg door", "upper cross beam", "middle cross beam", "lower cross beam", "cross beam", "cap beam", "column lift", "pedestal", "quay", "ballast", "sleeper",
                            "median barrier", "concrete", "pavement", "slab", "apron", "leg cap", "foundation"})) {
         return "concrete";

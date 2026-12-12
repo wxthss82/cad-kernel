@@ -31,6 +31,8 @@ SHOTS = {
     "jackup": dict(env="sea", seconds=6, a0=-160, a1=-110, e0=6, e1=16, k0=2.0, k1=1.9, aim0=(0, 0, -0.15), aim1=(0, 0, 0), sun=(-40, 14)),
     "port": dict(env="sea", seconds=6, a0=95, a1=140, e0=32, e1=20, k0=1.8, k1=1.5, aim0=(0, 0, 0), aim1=(0, 0, 0), sun=(170, 22)),
     "bridge": dict(env="sea", seconds=8, a0=150, a1=100, e0=4, e1=14, k0=1.45, k1=1.6, aim0=(0, 0, 0), aim1=(0, 0, 0), sun=(60, 9)),
+    "wind_turbine": dict(env="sea", seconds=6, a0=-70, a1=-40, e0=8, e1=10, k0=0.55, k1=0.5, aim0=(0, 0, 0.27), aim1=(0, 0, 0.27), sun=(-15, 16), lens=30),
+    "hydropower": dict(env="ground", seconds=6, a0=52, a1=40, e0=26, e1=22, k0=1.5, k1=1.45, aim0=(0.0, 0.08, -0.02), aim1=(0.0, 0.08, -0.02), sun=(20, 32), lens=35),
 }
 
 # --portrait 1: a 9:16 frame for phones; these replace the keys above so that

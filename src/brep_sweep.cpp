@@ -85,20 +85,24 @@ bool isFlat(const std::vector<Vec3>& points, const std::vector<int>& loop, doubl
 // The part of a solid about the Z axis between the angles 0 and `angle`.
 // `reach` and the heights bound the solid; its seam is turned out of the way
 // first, so that the cuts go through plain surface. The wedge is kept just
-// larger than the solid: the boolean's tolerance grows with the size of
-// both bodies, and a wedge twice as wide made the cuts of a torus bent on
-// a radius of a metre or more fail to close.
+// larger than the solid. The cut is made with the solid scaled to reach 100
+// units and the result scaled back: some of the boolean's tolerances do not
+// grow with the size of the bodies, and the cuts of a torus bent on a radius
+// of a few metres, with a thick tube, failed to close.
 Body slice(const Body& whole, double angle, double reach, double low, double high) {
+    const double f = 100.0 / reach;
+    low *= f;
+    high *= f;
     const int steps = std::max(1, static_cast<int>(std::ceil(angle / (kPi / 3.0) - 1e-9)));
     const double step = angle / steps;
-    const double far = 1.02 * reach / std::cos(step / 2.0) + 1.0;
+    const double far = 1.02 * 100.0 / std::cos(step / 2.0) + 1.0;
     std::vector<Vec2> fan{{0.0, 0.0}};
     for (int k = 0; k <= steps; ++k) {
         fan.push_back({far * std::cos(k * step), far * std::sin(k * step)});
     }
     const double spare = 1.0 + 0.05 * (high - low);
     const Body wedge = brep::extrude(fan, high - low + 2.0 * spare).translated({0.0, 0.0, low - spare});
-    return intersect(whole.rotated({0.0, 0.0, 1.0}, angle / 2.0 + kPi), wedge);
+    return intersect(whole.scaled(f).rotated({0.0, 0.0, 1.0}, angle / 2.0 + kPi), wedge).scaled(1.0 / f);
 }
 
 // Makes coordinates that are equal but for rounding exactly equal, so that

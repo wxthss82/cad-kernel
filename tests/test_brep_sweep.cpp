@@ -419,6 +419,12 @@ TEST(brep_sweep_circles) {
     const brep::Body jTube = brep::sweepCircle(280.0, tube);
     checkSolid(jTube, 0);
     CHECK_REL(jTube.massProperties().volume, kPi * 280.0 * 280.0 * tube.length());
+    // A thick tube on a tight, large bend (a draft tube elbow): failed to
+    // close until the bend was cut out at a normalised size.
+    const Path elbowLarge = start().arc(5000.0, kPi / 2.0, kAlongX);
+    const brep::Body draftTube = brep::sweepCircle(3200.0, elbowLarge);
+    checkSolid(draftTube, 0);
+    CHECK_REL(draftTube.massProperties().volume, kPi * 3200.0 * 3200.0 * elbowLarge.length());
 
     CHECK_THROWS(brep::sweepCircle(0.0, start().line(1.0)));
     CHECK_THROWS(brep::sweepCircle(1.0, start().arc(1.0, 1.0, kAlongX)));
