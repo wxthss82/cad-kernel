@@ -413,6 +413,13 @@ TEST(brep_sweep_circles) {
     CHECK_REL(link.massProperties().volume, section * track.length());
     CHECK(brep::sharpEdges(link).empty());
 
+    // A large bend: a cable tube of radius 280 bent on 3 m. A wedge twice
+    // the bend's size used to make the boolean's tolerance too coarse for it.
+    const Path tube = start().line(5000.0).arc(3000.0, kPi / 2.0, kAlongX).line(4000.0);
+    const brep::Body jTube = brep::sweepCircle(280.0, tube);
+    checkSolid(jTube, 0);
+    CHECK_REL(jTube.massProperties().volume, kPi * 280.0 * 280.0 * tube.length());
+
     CHECK_THROWS(brep::sweepCircle(0.0, start().line(1.0)));
     CHECK_THROWS(brep::sweepCircle(1.0, start().arc(1.0, 1.0, kAlongX)));
     CHECK_THROWS(brep::sweepCircle(1.0, start()));

@@ -84,16 +84,19 @@ bool isFlat(const std::vector<Vec3>& points, const std::vector<int>& loop, doubl
 
 // The part of a solid about the Z axis between the angles 0 and `angle`.
 // `reach` and the heights bound the solid; its seam is turned out of the way
-// first, so that the cuts go through plain surface.
+// first, so that the cuts go through plain surface. The wedge is kept just
+// larger than the solid: the boolean's tolerance grows with the size of
+// both bodies, and a wedge twice as wide made the cuts of a torus bent on
+// a radius of a metre or more fail to close.
 Body slice(const Body& whole, double angle, double reach, double low, double high) {
     const int steps = std::max(1, static_cast<int>(std::ceil(angle / (kPi / 3.0) - 1e-9)));
     const double step = angle / steps;
-    const double far = 2.0 * reach / std::cos(step / 2.0) + 1.0;
+    const double far = 1.02 * reach / std::cos(step / 2.0) + 1.0;
     std::vector<Vec2> fan{{0.0, 0.0}};
     for (int k = 0; k <= steps; ++k) {
         fan.push_back({far * std::cos(k * step), far * std::sin(k * step)});
     }
-    const double spare = 1.0 + (high - low);
+    const double spare = 1.0 + 0.05 * (high - low);
     const Body wedge = brep::extrude(fan, high - low + 2.0 * spare).translated({0.0, 0.0, low - spare});
     return intersect(whole.rotated({0.0, 0.0, 1.0}, angle / 2.0 + kPi), wedge);
 }
