@@ -32,6 +32,8 @@ SHOTS = {
     "port": dict(env="sea", seconds=6, a0=95, a1=140, e0=32, e1=20, k0=1.8, k1=1.5, aim0=(0, 0, 0), aim1=(0, 0, 0), sun=(170, 22)),
     "bridge": dict(env="sea", seconds=8, a0=150, a1=100, e0=4, e1=14, k0=1.45, k1=1.6, aim0=(0, 0, 0), aim1=(0, 0, 0), sun=(60, 9)),
     "wind_turbine": dict(env="sea", seconds=6, a0=-70, a1=-40, e0=8, e1=10, k0=0.55, k1=0.5, aim0=(0, 0, 0.27), aim1=(0, 0, 0.27), sun=(-15, 16), lens=30),
+    "radial_engine": dict(env="studio", seconds=6, a0=-150, a1=-135, e0=16, e1=20, k0=2.45, k1=2.35, aim0=(0.05, 0.0, 0.0), aim1=(0.05, 0.0, 0.0), sun=(-120, 40), lens=40),
+    "watch": dict(env="studio", seconds=6, a0=-70, a1=-50, e0=42, e1=38, k0=2.25, k1=2.15, aim0=(0.0, 0.0, 0.3), aim1=(0.0, 0.0, 0.3), sun=(-40, 45), lens=50, grow=100.0),
     "hydropower": dict(env="ground", seconds=6, a0=52, a1=40, e0=26, e1=22, k0=1.5, k1=1.45, aim0=(0.0, 0.08, -0.02), aim1=(0.0, 0.08, -0.02), sun=(20, 32), lens=35),
 }
 
@@ -157,7 +159,25 @@ def concrete(nt, bsdf, col):
     bsdf.inputs["Roughness"].default_value = 0.92
 
 
-MATERIALS = dict(paint=paint, metal=metal, dark=dark, rubber=rubber, glass=glass, light=light, concrete=concrete)
+def clear(nt, bsdf, col):
+    # Clear crystal seen through: a watch glass. Its anti-reflective coating
+    # is imitated by an index near 1, so that the dome neither mirrors the
+    # room nor magnifies the dial, and keeps a faint sheen.
+    bsdf.inputs["Base Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    bsdf.inputs["Transmission Weight"].default_value = 1.0
+    bsdf.inputs["Roughness"].default_value = 0.0
+    bsdf.inputs["IOR"].default_value = 1.04
+    # Shadow rays pass straight through, so the lamps light the dial.
+    path = nt.nodes.new("ShaderNodeLightPath")
+    through = nt.nodes.new("ShaderNodeBsdfTransparent")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    link(nt, path.outputs["Is Shadow Ray"], mix.inputs["Fac"])
+    link(nt, bsdf.outputs["BSDF"], mix.inputs[1])
+    link(nt, through.outputs["BSDF"], mix.inputs[2])
+    link(nt, mix.outputs["Shader"], nt.nodes["Material Output"].inputs["Surface"])
+
+
+MATERIALS = dict(paint=paint, metal=metal, dark=dark, rubber=rubber, glass=glass, clear=clear, light=light, concrete=concrete)
 
 # ---- the model
 
@@ -175,6 +195,13 @@ for kind, build in MATERIALS.items():
     ob.data.shade_smooth()
     objects.append(ob)
     print(f"{kind}: {len(ob.data.polygons)} triangles", flush=True)
+
+# A small model is grown in the scene (a watch is a few centimetres), so
+# that the camera's near clipping and the lights suit it as they do the rest.
+if "grow" in shot:
+    for ob in objects:
+        ob.scale = (shot["grow"],) * 3
+    bpy.context.view_layer.update()
 
 low = Vector((min(min((ob.matrix_world @ Vector(c))[i] for c in ob.bound_box) for ob in objects) for i in range(3)))
 top = Vector((max(max((ob.matrix_world @ Vector(c))[i] for c in ob.bound_box) for ob in objects) for i in range(3)))
