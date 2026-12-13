@@ -1,5 +1,7 @@
 #include "cad/sweep.hpp"
 
+#include "earcut.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -40,98 +42,7 @@ bool insidePolygon(const Vec2& p, const std::vector<Vec2>& poly) {
     return inside;
 }
 
-bool onSegment(const Vec2& a, const Vec2& b, const Vec2& p) {
-    return std::min(a.x, b.x) <= p.x && p.x <= std::max(a.x, b.x) &&
-           std::min(a.y, b.y) <= p.y && p.y <= std::max(a.y, b.y);
-}
-
-// True when segments pq and uv cross or touch.
-bool segmentsIntersect(const Vec2& p, const Vec2& q, const Vec2& u, const Vec2& v) {
-    const double d1 = cross2(p, q, u);
-    const double d2 = cross2(p, q, v);
-    const double d3 = cross2(u, v, p);
-    const double d4 = cross2(u, v, q);
-    if (((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) &&
-        ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))) {
-        return true;
-    }
-    return (d1 == 0.0 && onSegment(p, q, u)) || (d2 == 0.0 && onSegment(p, q, v)) ||
-           (d3 == 0.0 && onSegment(u, v, p)) || (d4 == 0.0 && onSegment(u, v, q));
-}
-
 using Loop = std::vector<std::size_t>;  // indices into a shared point array
-
-// Joins each hole (clockwise) to the outer loop (counter-clockwise) with a
-// two-way bridge edge, giving a single loop that ear clipping can handle.
-Loop mergeHoles(const std::vector<Vec2>& points, const std::vector<Loop>& loops) {
-    Loop merged = loops[0];
-    std::vector<std::size_t> order;
-    for (std::size_t h = 1; h < loops.size(); ++h) order.push_back(h);
-    const auto maxX = [&](const Loop& loop) {
-        return *std::max_element(loop.begin(), loop.end(), [&](std::size_t l, std::size_t r) {
-            return points[l].x < points[r].x;
-        });
-    };
-    std::sort(order.begin(), order.end(), [&](std::size_t l, std::size_t r) {
-        return points[maxX(loops[l])].x > points[maxX(loops[r])].x;
-    });
-
-    for (std::size_t done = 0; done < order.size(); ++done) {
-        const Loop& hole = loops[order[done]];
-        const std::size_t start = static_cast<std::size_t>(
-            std::find(hole.begin(), hole.end(), maxX(hole)) - hole.begin());
-        const Vec2& from = points[hole[start]];
-
-        // The bridge must not cross the merged loop or any hole still to do.
-        const auto blocked = [&](const Vec2& to) {
-            const auto hits = [&](const Loop& loop) {
-                for (std::size_t i = 0; i < loop.size(); ++i) {
-                    const Vec2& u = points[loop[i]];
-                    const Vec2& v = points[loop[(i + 1) % loop.size()]];
-                    if (samePoint(u, from) || samePoint(v, from) || samePoint(u, to) ||
-                        samePoint(v, to)) {
-                        continue;
-                    }
-                    if (segmentsIntersect(from, to, u, v)) return true;
-                }
-                return false;
-            };
-            if (hits(merged)) return true;
-            for (std::size_t rest = done; rest < order.size(); ++rest) {
-                if (hits(loops[order[rest]])) return true;
-            }
-            return false;
-        };
-
-        // Try the nearest loop vertices first. Vertices already used by a
-        // bridge appear twice and are skipped: either copy could be wrong.
-        std::vector<std::size_t> candidates;
-        for (std::size_t c = 0; c < merged.size(); ++c) {
-            if (std::count(merged.begin(), merged.end(), merged[c]) == 1) candidates.push_back(c);
-        }
-        const auto dist2 = [&](std::size_t c) {
-            const Vec2& p = points[merged[c]];
-            return (p.x - from.x) * (p.x - from.x) + (p.y - from.y) * (p.y - from.y);
-        };
-        std::sort(candidates.begin(), candidates.end(),
-                  [&](std::size_t l, std::size_t r) { return dist2(l) < dist2(r); });
-        const auto found = std::find_if(candidates.begin(), candidates.end(), [&](std::size_t c) {
-            return !blocked(points[merged[c]]);
-        });
-        if (found == candidates.end()) {
-            throw std::invalid_argument("cannot connect a hole to its outline");
-        }
-
-        Loop bridged(merged.begin(), merged.begin() + static_cast<std::ptrdiff_t>(*found) + 1);
-        for (std::size_t i = 0; i <= hole.size(); ++i) {
-            bridged.push_back(hole[(start + i) % hole.size()]);
-        }
-        bridged.insert(bridged.end(), merged.begin() + static_cast<std::ptrdiff_t>(*found),
-                       merged.end());
-        merged = std::move(bridged);
-    }
-    return merged;
-}
 
 // Sweeps a set of loops (outer counter-clockwise, holes clockwise) along Z
 // from z = 0 to z = height. Twist and scale vary linearly with height.
@@ -198,15 +109,10 @@ bool pointInPolygon(const Vec2& p, const std::vector<Vec2>& polygon) {
 
 std::vector<std::array<std::size_t, 3>> triangulateLoops(
     const std::vector<Vec2>& points, const std::vector<std::vector<std::size_t>>& loops) {
-    // Bridge the holes into the outline, ear-clip the single loop that
-    // results, and translate its indices back.
-    const Loop outline = mergeHoles(points, loops);
-    std::vector<Vec2> flat;
-    flat.reserve(outline.size());
-    for (const std::size_t i : outline) flat.push_back(points[i]);
-    std::vector<std::array<std::size_t, 3>> triangles = triangulatePolygon(flat);
-    for (auto& t : triangles) t = {outline[t[0]], outline[t[1]], outline[t[2]]};
-    return triangles;
+    // Linked-list ear clipping with a z-order index (src/earcut.cpp): its
+    // time grows little faster than the number of points, so a face with
+    // thousands of holes is quick.
+    return detail::earcut(points, loops);
 }
 
 double signedArea(const std::vector<Vec2>& profile) {

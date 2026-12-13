@@ -788,10 +788,36 @@ int crossings(const FaceInfo& info, const Vec3& p, const Vec3& d, double tMin) {
 
 enum class Where { Outside, Inside, OnSame, OnOpposite };
 
+// Whether the ray p + t d (t >= 0) stays clear of a box grown by tol: the
+// ray cannot then cross any face inside it.
+bool rayMisses(const AABB& box, const Vec3& p, const Vec3& d, double tol) {
+    double t0 = 0.0, t1 = std::numeric_limits<double>::infinity();
+    const double o[3] = {p.x, p.y, p.z}, v[3] = {d.x, d.y, d.z};
+    const double lo[3] = {box.min.x - tol, box.min.y - tol, box.min.z - tol}, hi[3] = {box.max.x + tol, box.max.y + tol, box.max.z + tol};
+    for (int i = 0; i < 3; ++i) {
+        if (std::abs(v[i]) < 1e-300) {
+            if (o[i] < lo[i] || o[i] > hi[i]) return true;
+            continue;
+        }
+        double a = (lo[i] - o[i]) / v[i], b = (hi[i] - o[i]) / v[i];
+        if (a > b) std::swap(a, b);
+        t0 = std::max(t0, a);
+        t1 = std::min(t1, b);
+        if (t0 > t1) return true;
+    }
+    return false;
+}
+
 // Where a point lies relative to a body. On the boundary, `normal` (the
 // outward normal of the face the point was taken from) tells whether the
-// two faces look the same way.
-Where classify(const std::vector<FaceInfo>& faces, const Vec3& p, const Vec3& normal, double tol) {
+// two faces look the same way. `whole` is the box of all the faces: a point
+// outside it is outside the body, found without casting a ray. Faces whose
+// boxes a ray misses are not tried against it.
+Where classify(const std::vector<FaceInfo>& faces, const AABB& whole, const Vec3& p, const Vec3& normal, double tol) {
+    if (whole.valid && (p.x < whole.min.x - tol || p.x > whole.max.x + tol || p.y < whole.min.y - tol || p.y > whole.max.y + tol ||
+                        p.z < whole.min.z - tol || p.z > whole.max.z + tol)) {
+        return Where::Outside;
+    }
     for (const FaceInfo& info : faces) {
         if (distanceToSurface(info.face->surface, p) > tol || !onFace(info, p, tol)) continue;
         const double d = dot(outwardNormal(info, p), normal);
@@ -805,7 +831,10 @@ Where classify(const std::vector<FaceInfo>& faces, const Vec3& p, const Vec3& no
     int votes = 0;
     for (const Vec3& ray : kRays) {
         int count = 0;
-        for (const FaceInfo& info : faces) count += crossings(info, p, ray, tol);
+        for (const FaceInfo& info : faces) {
+            if (info.box.valid && rayMisses(info.box, p, ray, tol)) continue;
+            count += crossings(info, p, ray, tol);
+        }
         votes += count & 1;
     }
     return votes >= 2 ? Where::Inside : Where::Outside;
@@ -876,6 +905,7 @@ struct Context {
     bool flip;  // the kept faces bound the result from the other side
     double tol;
     double reach;  // a length larger than the model
+    AABB box;      // of all the other body's faces
 };
 
 // The curves along which the other body's surfaces cut this face's surface.
@@ -1274,7 +1304,7 @@ private:
         // Half way to the next curve is safely inside one cell.
         const P2 q = atom.mid + n * std::min(clearance(atom.mid, n) / 2.0, ctx_.reach);
         if (!inRegion(info_.boundary, q)) return false;
-        return ctx_.keep(classify(ctx_.other, info_.to3(q), info_.normal, ctx_.tol));
+        return ctx_.keep(classify(ctx_.other, ctx_.box, info_.to3(q), info_.normal, ctx_.tol));
     }
 
     // The atoms that separate what is kept from what is not, each directed
@@ -1587,7 +1617,7 @@ void splitCurved(const FaceInfo& info, const Context& ctx, std::vector<FaceOut>&
         for (std::size_t i = 0; i < nu; ++i) {
             const SurfacePoint sp = evaluate(s, (U[i] + U[i + 1]) / 2.0, (V[j] + V[j + 1]) / 2.0);
             const Vec3 normal = cross(sp.du, sp.dv).normalized() * (face.sameSense ? 1.0 : -1.0);
-            keep[j][i] = ctx.keep(classify(ctx.other, sp.p, normal, ctx.tol)) ? 1 : 0;
+            keep[j][i] = ctx.keep(classify(ctx.other, ctx.box, sp.p, normal, ctx.tol)) ? 1 : 0;
             any = any || keep[j][i];
         }
     }
@@ -2078,8 +2108,8 @@ Body combine(Body a, Body b, Op op) {
             }
         }
     };
-    split(infoA, Context{infoB, keepA, false, tol, reach});
-    split(infoB, Context{infoA, keepB, op == Op::Subtract, tol, reach});
+    split(infoA, Context{infoB, keepA, false, tol, reach, boxOf(infoB)});
+    split(infoB, Context{infoA, keepB, op == Op::Subtract, tol, reach, boxOf(infoA)});
     if (pieces.empty()) return empty;
 
     Body result = sew(pieces, a.name, tol);
@@ -2094,7 +2124,7 @@ int detail::locate(const Body& body, const Vec3& p) {
     requireAnalytic(body, "brep::locate");
     const std::vector<FaceInfo> faces = infosOf(body);
     const double tol = 1e-7 * std::max(boxOf(faces).size().length(), 1e-9);
-    switch (classify(faces, p, Vec3{0.0, 0.0, 1.0}, tol)) {
+    switch (classify(faces, boxOf(faces), p, Vec3{0.0, 0.0, 1.0}, tol)) {
         case Where::Inside:
             return 1;
         case Where::Outside:

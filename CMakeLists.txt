@@ -19,6 +19,7 @@ add_library(cad
   src/csg.cpp
   src/primitives.cpp
   src/sweep.cpp
+  src/earcut.cpp
   src/pattern.cpp
   src/sdf.cpp
   src/sdf_mesh.cpp
@@ -131,6 +132,8 @@ add_executable(cad_injector_plate examples/injector_plate.cpp)
 target_link_libraries(cad_injector_plate PRIVATE cad::cad)
 add_executable(cad_cold_plate examples/cold_plate.cpp)
 target_link_libraries(cad_cold_plate PRIVATE cad::cad)
+add_executable(cad_tube_sheet examples/tube_sheet.cpp)
+target_link_libraries(cad_tube_sheet PRIVATE cad::cad)
 endif()
 
 if(CAD_BUILD_TESTS)

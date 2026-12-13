@@ -142,6 +142,43 @@ TEST(ear_clipping_concave) {
     CHECK_NEAR(area, 5.0, 1e-12);
 }
 
+// A perforated plate: a square with 400 round holes on a grid. The
+// triangles must cover the square less the holes exactly, all turn
+// counter-clockwise, and come quickly.
+TEST(triangulate_many_holes) {
+    std::vector<Vec2> points{{0, 0}, {100, 0}, {100, 100}, {0, 100}};
+    std::vector<std::vector<std::size_t>> loops{{0, 1, 2, 3}};
+    const int sides = 24;
+    double holes = 0.0;
+    for (int i = 0; i < 20; ++i) {
+        for (int j = 0; j < 20; ++j) {
+            std::vector<Vec2> ring;
+            for (int k = 0; k < sides; ++k) {
+                const double a = -2.0 * kPi * k / sides;  // clockwise
+                ring.push_back({5.0 * i + 2.5 + 1.5 * std::cos(a), 5.0 * j + 2.5 + 1.5 * std::sin(a)});
+            }
+            holes += -signedArea(ring);
+            std::vector<std::size_t> loop;
+            for (const Vec2& p : ring) {
+                loop.push_back(points.size());
+                points.push_back(p);
+            }
+            loops.push_back(loop);
+        }
+    }
+    const auto tris = triangulateLoops(points, loops);
+    double area = 0.0;
+    bool allCounterClockwise = true;
+    for (const auto& t : tris) {
+        const double a = signedArea({points[t[0]], points[t[1]], points[t[2]]});
+        area += a;
+        allCounterClockwise = allCounterClockwise && a > 0.0;
+    }
+    CHECK(allCounterClockwise);
+    CHECK_NEAR(area, 100.0 * 100.0 - holes, 1e-6);
+    CHECK(tris.size() == points.size() + 2 * 400 - 2);
+}
+
 TEST(extrude_concave_profile) {
     const std::vector<Vec2> l = {{0, 0}, {3, 0}, {3, 1}, {1, 1}, {1, 3}, {0, 3}};
     const Solid solid = extrude(l, 2.0);

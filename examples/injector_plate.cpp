@@ -92,25 +92,30 @@ brep::Body plate() {
     const brep::Body recess = brep::revolve({{0.0, 28.0}, {4.0, 28.0}, {4.0, 39.2}, {4.8, 40.0}, {4.8, 41.0}, {0.0, 41.0}});
     const brep::Body post = brep::revolve({{1.2, 28.0}, {2.6, 28.0}, {2.6, 38.0}, {2.0, 39.0}, {1.2, 39.0}});
     const brep::Body bore = diskZ(1.2, -40.0, 45.0);
-    p = step("injector plate copper alloy", "elements", p, [&](const brep::Body& b) {
-        brep::Body r = b;
-        for (std::size_t i = 0; i < at.size(); ++i) {
-            r = r - recess.translated(at[i]);
-            r = r | post.translated(at[i]);
-            r = r - bore.translated(at[i]);
-            if ((i + 1) % 100 == 0) std::printf("[%6.1f s] %zu elements, %zu faces\n", seconds(), i + 1, r.faces.size());
+    // Each kind of tool joined in a balanced tree (the tools of one kind do
+    // not touch), then applied once: recesses cut, posts joined, bores cut.
+    const auto joined = [&](const brep::Body& tool) {
+        std::vector<brep::Body> v;
+        for (const Vec3& q : at) v.push_back(tool.translated(q));
+        while (v.size() > 1) {
+            std::vector<brep::Body> next;
+            for (std::size_t i = 0; i + 1 < v.size(); i += 2) next.push_back(v[i] | v[i + 1]);
+            if (v.size() % 2 == 1) next.push_back(v.back());
+            v = std::move(next);
         }
-        return r;
-    });
+        return v.front();
+    };
+    p = step("injector plate copper alloy", "elements", p, [&](const brep::Body& b) { return ((b - joined(recess)) | joined(post)) - joined(bore); });
     elementCount = at.size();
 
     p = step("injector plate copper alloy", "film cooling", p, [](const brep::Body& b) {
-        brep::Body r = b;
+        brep::Body holes;
         for (int k = 0; k < 120; ++k) {
             const double a = 2.0 * kPi * k / 120.0;
-            r = r - brep::revolve({{0.0, -40.0}, {0.9, -40.0}, {0.9, 39.4}, {1.5, 40.0}, {1.5, 41.0}, {0.0, 41.0}}).translated({184.0 * std::cos(a), 184.0 * std::sin(a), 0.0});
+            const brep::Body h = brep::revolve({{0.0, -40.0}, {0.9, -40.0}, {0.9, 39.4}, {1.5, 40.0}, {1.5, 41.0}, {0.0, 41.0}}).translated({184.0 * std::cos(a), 184.0 * std::sin(a), 0.0});
+            holes = holes.faces.empty() ? h : holes | h;
         }
-        return r;
+        return b - holes;
     });
 
     p = step("injector plate copper alloy", "flange holes", p, [](const brep::Body& b) {

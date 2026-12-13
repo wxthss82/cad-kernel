@@ -11,10 +11,8 @@
 //   plenums; on the underside, drilled and countersunk holes for six power
 //   modules and two dowels.
 //
-// Cutting thousands of features into one body one at a time costs time
-// that grows with the square of their number. So the pin field is made a
-// column at a time, each on its own strip of the floor, and the strips are
-// united in a balanced tree.
+// The pins are joined to each other first, in a balanced tree, and to the
+// plate once: every face of the plate stays whole.
 //
 //   cad_cold_plate <out directory> [--pictures]
 //
@@ -49,7 +47,7 @@ Making making{{
                   {kName, "液冷板", "一块底板", kAluminium},
               },
               {
-                  {"pin field", "逐列做出针状散热柱,再把各列按二叉树合并"},
+                  {"pin field", "做出全部针状散热柱,一次并到底板上"},
                   {"rim", "加上四周的边框"},
                   {"o-ring groove", "铣出 O 形圈槽,四角是四分之一圆环"},
                   {"ports", "做出进出水口凸台和宝塔接头,钻通到集流腔"},
@@ -61,9 +59,9 @@ Making making{{
               }};
 
 // The floor of the pocket is z = 0, the plate's back z = -14, the rim's
-// top z = 22. The pocket runs x 0..496, y 0..384; columns 8 apart, the odd
-// ones shifted half a pitch; the first two and last two columns are left
-// empty as plenums.
+// top z = 22. The pocket runs x 0..496, y 0..384; pins in columns 8 apart,
+// the odd ones shifted half a pitch; the first two and last two columns are
+// left empty as plenums.
 const double kPitch = 8.0, kBack = -14.0, kRimTop = 22.0, kLength = 496.0, kWidth = 384.0, kRim = 34.0;
 const int kColumns = 62, kRows = 48;
 
@@ -96,25 +94,22 @@ double heightAt(double x, double y) { return 14.0 + 4.5 * std::sin(x / 46.0) * s
 
 std::size_t pinCount = 0;
 
-brep::Body pinField() {
-    std::vector<brep::Body> strips;
-    for (int i = 0; i < kColumns; ++i) {
-        const double x0 = i * kPitch, x = x0 + 0.5 * kPitch;
-        brep::Body strip = box(x0, x0 + kPitch, 0.0, kWidth, kBack, 0.0);
-        if (i >= 2 && i < kColumns - 2) {
-            const bool odd = i % 2 == 1;
-            for (int j = 0; j < kRows - (odd ? 1 : 0); ++j) {
-                const double y = (j + (odd ? 1.0 : 0.5)) * kPitch;
-                strip = strip | pin(heightAt(x, y)).translated({x, y, 0.0});
-                ++pinCount;
-            }
+// All the pins, joined in a balanced tree: they do not touch, so each
+// union is cheap, and the floor is then joined to them once.
+brep::Body pins() {
+    std::vector<brep::Body> all;
+    for (int i = 2; i < kColumns - 2; ++i) {
+        const double x = (i + 0.5) * kPitch;
+        const bool odd = i % 2 == 1;
+        for (int j = 0; j < kRows - (odd ? 1 : 0); ++j) {
+            const double y = (j + (odd ? 1.0 : 0.5)) * kPitch;
+            all.push_back(pin(heightAt(x, y)).translated({x, y, 0.0}));
         }
-        strips.push_back(strip);
-        if ((i + 1) % 10 == 0) std::printf("[%6.1f s] %d columns, %zu pins\n", seconds(), i + 1, pinCount);
     }
-    brep::Body field = unionTree(strips);
-    std::printf("[%6.1f s] pin field joined: %zu faces\n", seconds(), field.faces.size());
-    return field;
+    pinCount = all.size();
+    brep::Body joined = unionTree(all);
+    std::printf("[%6.1f s] %zu pins joined: %zu faces\n", seconds(), pinCount, joined.faces.size());
+    return joined;
 }
 
 brep::Body rim() {
@@ -150,7 +145,7 @@ brep::Body portBore(double wall, double out) { return diskZ(4.5, -1.0, 110.0).tr
 
 brep::Body plate() {
     brep::Body p = box(0.0, kLength, 0.0, kWidth, kBack, 0.0);
-    p = step(kName, "pin field", p, [](const brep::Body&) { return pinField(); });
+    p = step(kName, "pin field", p, [](const brep::Body& b) { return b | pins(); });
     p = step(kName, "rim", p, [](const brep::Body& b) { return b | rim(); });
     p = step(kName, "o-ring groove", p, [](const brep::Body& b) { return b - groove(); });
     p = step(kName, "ports", p, [](const brep::Body& b) {
