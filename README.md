@@ -1025,6 +1025,21 @@ cmake --build build --target cad_hydropower
 ./build/cad_tube_sheet out/tube --pictures    # 只要图片
 ```
 
+## 示例:化学气相沉积喷淋头(一个零件)
+
+`examples/showerhead.cpp`(`cad_showerhead`)也只造**一个零件**:一块原创的化学气相沉积(CVD)喷淋头面板,直径 524 mm,铝合金,把工艺气体均匀喷向晶圆。它是一个实体,有 40,063 个面,其中 **40,027 个在曲面上**,86,773 条棱,通过实体校验。
+
+- **6,660 个阶梯气孔**:5 mm 正三角形排列,分布在直径 430 mm 的圆内。每孔从上到下依次是沉孔、锥面、第二段孔、锥面、0.6 mm 喷孔和出口倒角,六个曲面。
+- **固定**:六个固定到气箱上的螺钉盲孔和中心的热电偶孔,气孔都避开它们。
+- **法兰**:24 个沉头螺栓孔、一道 O 形圈槽、倒角的外缘,中间是集气台阶。
+
+**造法**:和管板一样,全部气孔刀具先按二叉树合并,再一次切入毛坯。实体约 1.5 分钟造好,连图片在内约 6 分钟。
+
+```sh
+./build/cad_showerhead out/shower               # STEP、STL、图片和视频
+./build/cad_showerhead out/shower --pictures    # 只要图片
+```
+
 ## 自由曲面实体(NURBS 面的 B-Rep)
 
 `brep::Body` 的面可以落在 NURBS 曲面上,边可以落在 NURBS 曲线上(`SurfaceType::Spline`、`CurveType::Spline`)。这样的实体和解析曲面的实体一样可以检查拓扑、算质量属性、离散成水密网格、做刚体变换、读写 STEP(`ADVANCED_FACE` 落在 `B_SPLINE_SURFACE_WITH_KNOTS` 上,是真正的 `MANIFOLD_SOLID_BREP`,不再只是裸曲面)。

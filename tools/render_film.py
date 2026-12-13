@@ -33,6 +33,7 @@ SHOTS = {
     "bridge": dict(env="sea", seconds=8, a0=150, a1=100, e0=4, e1=14, k0=1.45, k1=1.6, aim0=(0, 0, 0), aim1=(0, 0, 0), sun=(60, 9)),
     "wind_turbine": dict(env="sea", seconds=6, a0=-70, a1=-40, e0=8, e1=10, k0=0.55, k1=0.5, aim0=(0, 0, 0.27), aim1=(0, 0, 0.27), sun=(-15, 16), lens=30),
     "tube_sheet": dict(env="studio", seconds=6, a0=-60, a1=-48, e0=48, e1=44, k0=2.5, k1=2.4, aim0=(0.0, 0.0, 0.0), aim1=(0.0, 0.0, 0.0), sun=(-110, 50), lens=50, grow=1.5),
+    "showerhead": dict(env="studio", seconds=6, a0=-60, a1=-48, e0=46, e1=42, k0=2.6, k1=2.5, aim0=(0, 0, 0), aim1=(0, 0, 0), sun=(-110, 50), lens=50, grow=4),
     "cold_plate": dict(env="studio", seconds=6, a0=-60, a1=-48, e0=42, e1=38, k0=2.6, k1=2.5, aim0=(0.0, 0.0, 0.0), aim1=(0.0, 0.0, 0.0), sun=(-110, 50), lens=50, grow=4.0),
     "injector_plate": dict(env="studio", seconds=6, a0=-65, a1=-50, e0=50, e1=46, k0=2.8, k1=2.7, aim0=(0.0, 0.0, 0.0), aim1=(0.0, 0.0, 0.0), sun=(-110, 50), lens=50, grow=4.0),
     "radial_engine": dict(env="studio", seconds=6, a0=-150, a1=-135, e0=16, e1=20, k0=2.45, k1=2.35, aim0=(0.05, 0.0, 0.0), aim1=(0.05, 0.0, 0.0), sun=(-120, 40), lens=40),

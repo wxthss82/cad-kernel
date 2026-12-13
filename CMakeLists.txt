@@ -134,6 +134,8 @@ add_executable(cad_cold_plate examples/cold_plate.cpp)
 target_link_libraries(cad_cold_plate PRIVATE cad::cad)
 add_executable(cad_tube_sheet examples/tube_sheet.cpp)
 target_link_libraries(cad_tube_sheet PRIVATE cad::cad)
+add_executable(cad_showerhead examples/showerhead.cpp)
+target_link_libraries(cad_showerhead PRIVATE cad::cad)
 endif()
 
 if(CAD_BUILD_TESTS)
