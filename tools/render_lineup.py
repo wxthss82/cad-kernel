@@ -198,6 +198,9 @@ scene.cycles.samples = samples
 scene.cycles.use_adaptive_sampling = True
 scene.cycles.adaptive_threshold = 0.02
 scene.cycles.use_denoising = True
+# Denoise on the GPU too: OpenImageDenoise on the CPU left the GPU idle
+# about half of every frame.
+scene.cycles.denoising_use_gpu = True
 scene.cycles.max_bounces = 6
 scene.cycles.glossy_bounces = 3
 scene.cycles.transmission_bounces = 2
