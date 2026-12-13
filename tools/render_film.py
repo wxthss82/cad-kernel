@@ -9,6 +9,10 @@
 #   blender -b -P tools/render_film.py -- <model> <ply dir> <frames dir> [--still T] [--samples N] [--frames A-B] [--scale S] [--portrait 1]
 # --still T renders the one frame at T (0..1) of the shot to <frames dir>/<model>_still_T.png.
 # --portrait 1 renders 1080x1920 for phones, with the camera moves in PORTRAIT.
+# --orbit D circles the camera D degrees round the model's centre, which it
+# keeps looking at, at the shot's first height and distance; --seconds N
+# sets the length. Frames already written are skipped, so a stopped render
+# can be started again and goes on where it stopped.
 
 import math
 import os
@@ -63,6 +67,10 @@ model, plydir, outdir = argv[0], argv[1], argv[2]
 opts = {argv[i]: argv[i + 1] for i in range(3, len(argv) - 1, 2)}
 portrait = opts.get("--portrait", "0") == "1"
 shot = dict(SHOTS[model], **(PORTRAIT[model] if portrait else {}))
+if "--orbit" in opts:
+    shot.update(a1=shot["a0"] + float(opts["--orbit"]), e1=shot["e0"], k1=shot["k0"], aim0=(0.0, 0.0, 0.0), aim1=(0.0, 0.0, 0.0))
+if "--seconds" in opts:
+    shot["seconds"] = float(opts["--seconds"])
 still = float(opts["--still"]) if "--still" in opts else None
 samples = int(opts.get("--samples", "64"))
 scale = float(opts.get("--scale", "1.0"))
@@ -330,7 +338,7 @@ scene.collection.objects.link(cam)
 scene.camera = cam
 
 fps = 24
-frames = shot["seconds"] * fps
+frames = int(round(shot["seconds"] * fps))
 scene.render.fps = fps
 scene.frame_start, scene.frame_end = 1, frames
 
@@ -400,5 +408,7 @@ else:
         first, last = (int(x) for x in opts["--frames"].split("-"))
     scene.frame_start, scene.frame_end = first, last
     scene.render.filepath = os.path.join(outdir, model, "f_")
+    scene.render.use_overwrite = False
+    scene.render.use_placeholder = True
     bpy.ops.render.render(animation=True)
 print("done", flush=True)
