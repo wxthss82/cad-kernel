@@ -994,6 +994,22 @@ cmake --build build --target cad_hydropower
 ./build/cad_injector_plate out/injector --pictures    # 只要图片
 ```
 
+## 示例:针翅液冷板(一个零件)
+
+`examples/cold_plate.cpp`(`cad_cold_plate`)也只造**一个零件**:一块原创的功率变流器针翅液冷板,564 × 452 mm,铝合金。它是一个实体,有 11,392 个面,其中 **11,190 个在曲面上**,23,008 条棱,体积约 5.5 升,通过实体校验。
+
+- **2,755 根针状散热柱**:交错排列,高度沿板面呈波浪起伏。每根有锥形根部、圆柱、锥形肩和球形顶,四个曲面。两端各空出两列作集流腔。
+- **四周边框**:O 形圈槽的四角是四分之一圆环;沉头螺栓孔。
+- **进出水口**:凸台和宝塔接头都低于边框顶面,钻通到集流腔。
+- **背面**:六个功率模块的锪孔安装孔,两个定位销孔。
+
+**造法**:成千个特征逐个切进同一个实体,耗时随个数的平方增长。所以针翅区按列做,每列在自己的一条底板上,各列再按二叉树两两合并。2,755 根柱子做好约 6 秒,合并约 2 分钟,整个零件约 3 分钟。
+
+```sh
+./build/cad_cold_plate out/cold               # STEP、STL、图片和视频
+./build/cad_cold_plate out/cold --pictures    # 只要图片
+```
+
 ## 自由曲面实体(NURBS 面的 B-Rep)
 
 `brep::Body` 的面可以落在 NURBS 曲面上,边可以落在 NURBS 曲线上(`SurfaceType::Spline`、`CurveType::Spline`)。这样的实体和解析曲面的实体一样可以检查拓扑、算质量属性、离散成水密网格、做刚体变换、读写 STEP(`ADVANCED_FACE` 落在 `B_SPLINE_SURFACE_WITH_KNOTS` 上,是真正的 `MANIFOLD_SOLID_BREP`,不再只是裸曲面)。

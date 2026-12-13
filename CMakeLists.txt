@@ -129,6 +129,8 @@ add_executable(cad_radial_engine examples/radial_engine.cpp)
 target_link_libraries(cad_radial_engine PRIVATE cad::cad)
 add_executable(cad_injector_plate examples/injector_plate.cpp)
 target_link_libraries(cad_injector_plate PRIVATE cad::cad)
+add_executable(cad_cold_plate examples/cold_plate.cpp)
+target_link_libraries(cad_cold_plate PRIVATE cad::cad)
 endif()
 
 if(CAD_BUILD_TESTS)
