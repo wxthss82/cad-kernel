@@ -1055,6 +1055,45 @@ cmake --build build --target cad_hydropower
 ./build/cad_spinneret out/spin --pictures    # 只要图片
 ```
 
+## 示例:晶圆针式吸盘(一个零件)
+
+`examples/pin_chuck.cpp`(`cad_pin_chuck`)也只造**一个零件**:一块原创的 300 mm 晶圆针式真空吸盘,直径 330 mm,陶瓷。晶圆只搁在上万根细针的针尖上,接触面积很小,一粒灰尘也顶不起晶圆。它是一个实体,有 89,652 个面,其中 **70,440 个在曲面上**,163,307 条棱,通过实体校验。
+
+- **19,191 根支撑针**:1.8 mm 正三角形网格,每根是根部锥面、0.6 mm 圆柱和顶部倒角。
+- **3,200 个阶梯真空孔**:网格上每七个点有一个真空孔代替支撑针。
+- **其他特征**:三道凸起的密封环把真空分成几区;三个顶针孔、中心真空孔,底面钻安装孔,法兰上钻沉头螺栓孔。真空孔都避开顶针孔、中心孔和安装孔变宽的部分。
+
+**造法**:支撑针先按二叉树合并,一次并到圆盘上;各种孔同样合并后一次切入。连图片在内约 6.5 分钟。
+
+```sh
+./build/cad_pin_chuck out/chuck               # STEP、STL、图片和视频
+./build/cad_pin_chuck out/chuck --pictures    # 只要图片
+```
+
+## 示例:多芯片模组散热器(一个零件,不对称)
+
+`examples/gpu_cooler.cpp`(`cad_gpu_cooler`)也只造**一个零件**,而且有意做得处处不对称:一块原创的 GPU 多芯片模组铜散热器,约 420 × 320 mm。它是一个实体,有 105,989 个面,其中 **105,925 个在曲面上**,212,037 条棱,通过实体校验。
+
+- **外形**:不规则多边形,四个大小不一的安装凸耳,两处让开高电容的内凹圆弧、一个走线圆缺口和一个连接器槽。
+- **15,579 根散热针按热分布排布**:GPU 芯片、三个显存(第四个位置空着)和一颗小热点芯片上方是向日葵螺旋(相邻两点转过黄金角,半径随序号的平方根增长),其余地方随机投点,每根针都和已放的针保持间距。越热的地方针越细、越密、越高,台阶越多:每根针根部是锥面,按热度台阶缩径一到三次,针尖是球面,所以每根有 6、8 或 10 个曲面。
+- **底面**:各芯片上方的导热凸台高低不一;凸耳上有安装凸台和沉头孔。
+
+**造法**:散热针先按二叉树合并,再一次并到底板上。实体约 12 分钟造好,连图片约 17 分钟。
+
+```sh
+./build/cad_gpu_cooler out/gpu               # STEP、STL、图片和视频
+./build/cad_gpu_cooler out/gpu --pictures    # 只要图片
+```
+
+### 多个模型的宽景
+
+`tools/render_lineup.py` 把几个模型放进同一个 Blender Cycles 场景,并排摆在深色影棚地面上,渲染一张 3840 × 1280 的宽景。每个模型按占地缩放到约一米见方(高的限制在 0.8 m 以内),手表和发动机可以并排站;前后错开,每个模型有自己的主光、轮廓光和顶光。
+
+```sh
+CAD_RENDER_EXPORT=1 ./build/cad_watch out/render/ply --pictures     # 每个模型先导出网格
+blender -b -P tools/render_lineup.py -- out/render/ply out/render/lineup.png watch,radial_engine,gpu_cooler --samples 256
+```
+
 ## 自由曲面实体(NURBS 面的 B-Rep)
 
 `brep::Body` 的面可以落在 NURBS 曲面上,边可以落在 NURBS 曲线上(`SurfaceType::Spline`、`CurveType::Spline`)。这样的实体和解析曲面的实体一样可以检查拓扑、算质量属性、离散成水密网格、做刚体变换、读写 STEP(`ADVANCED_FACE` 落在 `B_SPLINE_SURFACE_WITH_KNOTS` 上,是真正的 `MANIFOLD_SOLID_BREP`,不再只是裸曲面)。
