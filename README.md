@@ -1040,6 +1040,21 @@ cmake --build build --target cad_hydropower
 ./build/cad_showerhead out/shower --pictures    # 只要图片
 ```
 
+## 示例:熔融纺丝喷丝板(一个零件)
+
+`examples/spinneret.cpp`(`cad_spinneret`)也只造**一个零件**:一块原创的熔融纺丝喷丝板,直径 400 mm,不锈钢,熔体从它的上万个小孔里挤出成丝。它是一个实体,有 74,950 个面,其中 **67,453 个在曲面上**,149,909 条棱,通过实体校验。
+
+- **7,490 个喷丝孔**:分布在 35 圈同心圆上,径向和周向间距都是 3.5 mm,相邻圈错开半个间距。每孔从上到下依次是入口倒角、沉孔、锥面、第二段孔、锥面、0.3 mm 毛细孔和出口倒角。
+- **出丝凸台**:出丝面上每个毛细孔都在自己的凸台上(短圆柱加倒角),每孔共九个曲面。
+- **板体**:中心孔两端倒角,法兰上 16 个沉头螺栓孔和 2 个定位销孔,顶面一道密封槽。
+
+**造法**:凸台先按二叉树合并,一次并到板上;喷丝孔刀具同样合并后一次切入。实体约 6 分钟造好,连图片在内约 7.5 分钟。
+
+```sh
+./build/cad_spinneret out/spin               # STEP、STL、图片和视频
+./build/cad_spinneret out/spin --pictures    # 只要图片
+```
+
 ## 自由曲面实体(NURBS 面的 B-Rep)
 
 `brep::Body` 的面可以落在 NURBS 曲面上,边可以落在 NURBS 曲线上(`SurfaceType::Spline`、`CurveType::Spline`)。这样的实体和解析曲面的实体一样可以检查拓扑、算质量属性、离散成水密网格、做刚体变换、读写 STEP(`ADVANCED_FACE` 落在 `B_SPLINE_SURFACE_WITH_KNOTS` 上,是真正的 `MANIFOLD_SOLID_BREP`,不再只是裸曲面)。

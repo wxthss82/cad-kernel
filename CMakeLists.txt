@@ -136,6 +136,8 @@ add_executable(cad_tube_sheet examples/tube_sheet.cpp)
 target_link_libraries(cad_tube_sheet PRIVATE cad::cad)
 add_executable(cad_showerhead examples/showerhead.cpp)
 target_link_libraries(cad_showerhead PRIVATE cad::cad)
+add_executable(cad_spinneret examples/spinneret.cpp)
+target_link_libraries(cad_spinneret PRIVATE cad::cad)
 endif()
 
 if(CAD_BUILD_TESTS)
