@@ -32,6 +32,7 @@ SHOTS = {
     "port": dict(env="sea", seconds=6, a0=95, a1=140, e0=32, e1=20, k0=1.8, k1=1.5, aim0=(0, 0, 0), aim1=(0, 0, 0), sun=(170, 22)),
     "bridge": dict(env="sea", seconds=8, a0=150, a1=100, e0=4, e1=14, k0=1.45, k1=1.6, aim0=(0, 0, 0), aim1=(0, 0, 0), sun=(60, 9)),
     "wind_turbine": dict(env="sea", seconds=6, a0=-70, a1=-40, e0=8, e1=10, k0=0.55, k1=0.5, aim0=(0, 0, 0.27), aim1=(0, 0, 0.27), sun=(-15, 16), lens=30),
+    "injector_plate": dict(env="studio", seconds=6, a0=-65, a1=-50, e0=50, e1=46, k0=2.8, k1=2.7, aim0=(0.0, 0.0, 0.0), aim1=(0.0, 0.0, 0.0), sun=(-110, 50), lens=50, grow=4.0),
     "radial_engine": dict(env="studio", seconds=6, a0=-150, a1=-135, e0=16, e1=20, k0=2.45, k1=2.35, aim0=(0.05, 0.0, 0.0), aim1=(0.05, 0.0, 0.0), sun=(-120, 40), lens=40),
     "watch": dict(env="studio", seconds=6, a0=-70, a1=-50, e0=42, e1=38, k0=2.25, k1=2.15, aim0=(0.0, 0.0, 0.3), aim1=(0.0, 0.0, 0.3), sun=(-40, 45), lens=50, grow=100.0),
     "hydropower": dict(env="ground", seconds=6, a0=52, a1=40, e0=26, e1=22, k0=1.5, k1=1.45, aim0=(0.0, 0.08, -0.02), aim1=(0.0, 0.08, -0.02), sun=(20, 32), lens=35),
@@ -193,6 +194,9 @@ for kind, build in MATERIALS.items():
         ob.data.color_attributes[0].name = "Col"
     ob.data.materials.append(material(kind, build))
     ob.data.shade_smooth()
+    # Smooth across gentle edges only: where a hole meets a flat face the
+    # mesh shares its vertices, and averaged normals would smear the face.
+    ob.data.set_sharp_from_angle(angle=math.radians(35.0))
     objects.append(ob)
     print(f"{kind}: {len(ob.data.polygons)} triangles", flush=True)
 

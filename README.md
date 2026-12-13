@@ -977,6 +977,23 @@ cmake --build build --target cad_hydropower
 ./build/cad_radial_engine out/radial --pictures    # 只要图片
 ```
 
+## 示例:火箭发动机喷注器面板(一个零件)
+
+`examples/injector_plate.cpp`(`cad_injector_plate`)只造**一个零件**:一块原创的火箭发动机燃烧室喷注器面板,直径 500 mm,铜合金。它是一个实体,有 7,090 个面,其中 **5,366 个在曲面上**,13,452 条棱,体积 10.3 升,通过实体校验。
+
+- **毛坯**:带安装法兰、凸台面和台阶背面的截面绕轴旋转。
+- **840 个同轴喷注单元**:排在 15 圈同心圆上,奇数圈错开半个间距。每个单元有一个口部倒角的凹腔,腔里立着一根尖端为锥面的喷嘴柱,柱的中心孔贯穿整块板,每个单元有六个曲面。
+- **其他特征**:边缘一圈 120 个带倒角的液膜冷却孔;中心阶梯带锥面的点火器孔;法兰上 36 个沉头螺栓孔和两个定位销孔。
+
+所有孔都和面板的轴线平行,切口只产生直线和圆,布尔运算是精确的。所以背面的台阶做成直角:孔如果从侧面穿过一个和它不同轴的圆锥,会交出布尔运算做不了的曲线。
+
+逐个单元做布尔运算,耗时随单元数平方增长,840 个单元约 7 分钟。
+
+```sh
+./build/cad_injector_plate out/injector               # STEP、STL、图片和视频
+./build/cad_injector_plate out/injector --pictures    # 只要图片
+```
+
 ## 自由曲面实体(NURBS 面的 B-Rep)
 
 `brep::Body` 的面可以落在 NURBS 曲面上,边可以落在 NURBS 曲线上(`SurfaceType::Spline`、`CurveType::Spline`)。这样的实体和解析曲面的实体一样可以检查拓扑、算质量属性、离散成水密网格、做刚体变换、读写 STEP(`ADVANCED_FACE` 落在 `B_SPLINE_SURFACE_WITH_KNOTS` 上,是真正的 `MANIFOLD_SOLID_BREP`,不再只是裸曲面)。
