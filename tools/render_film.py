@@ -42,6 +42,7 @@ SHOTS = {
     "pin_chuck": dict(env="studio", seconds=6, a0=-60, a1=-48, e0=44, e1=40, k0=2.4, k1=2.3, aim0=(0, 0, 0), aim1=(0, 0, 0), sun=(-110, 50), lens=50, grow=5),
     "gpu_cooler": dict(env="studio", seconds=6, a0=-62, a1=-50, e0=46, e1=42, k0=2.2, k1=2.1, aim0=(0, 0, 0), aim1=(0, 0, 0), sun=(-120, 48), lens=50, grow=4),
     "dual_cold_plate": dict(env="studio", seconds=6, a0=-118, a1=-106, e0=46, e1=42, k0=2.9, k1=2.8, aim0=(0, 0, 0), aim1=(0, 0, 0), sun=(-120, 48), lens=50, grow=4),
+    "wavy_cold_plate": dict(env="studio", seconds=6, a0=-50, a1=-38, e0=46, e1=42, k0=2.9, k1=2.8, aim0=(0, 0, 0), aim1=(0, 0, 0), sun=(-120, 48), lens=50, grow=4),
     "cold_plate": dict(env="studio", seconds=6, a0=-60, a1=-48, e0=42, e1=38, k0=2.6, k1=2.5, aim0=(0.0, 0.0, 0.0), aim1=(0.0, 0.0, 0.0), sun=(-110, 50), lens=50, grow=4.0),
     "injector_plate": dict(env="studio", seconds=6, a0=-65, a1=-50, e0=50, e1=46, k0=2.8, k1=2.7, aim0=(0.0, 0.0, 0.0), aim1=(0.0, 0.0, 0.0), sun=(-110, 50), lens=50, grow=4.0),
     "radial_engine": dict(env="studio", seconds=6, a0=-150, a1=-135, e0=16, e1=20, k0=2.45, k1=2.35, aim0=(0.05, 0.0, 0.0), aim1=(0.05, 0.0, 0.0), sun=(-120, 40), lens=40),
