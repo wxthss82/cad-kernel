@@ -142,6 +142,8 @@ add_executable(cad_pin_chuck examples/pin_chuck.cpp)
 target_link_libraries(cad_pin_chuck PRIVATE cad::cad)
 add_executable(cad_gpu_cooler examples/gpu_cooler.cpp)
 target_link_libraries(cad_gpu_cooler PRIVATE cad::cad)
+add_executable(cad_dual_cold_plate examples/dual_cold_plate.cpp)
+target_link_libraries(cad_dual_cold_plate PRIVATE cad::cad)
 endif()
 
 if(CAD_BUILD_TESTS)
